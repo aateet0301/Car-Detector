@@ -32,6 +32,7 @@ data class GeminiInlineData(
 data class GeminiGenerationConfig(
     @param:Json(name = "temperature") val temperature: Float? = null,
     @param:Json(name = "maxOutputTokens") val maxOutputTokens: Int? = null,
+    @param:Json(name = "responseMimeType") val responseMimeType: String? = null,
     @param:Json(name = "thinkingConfig") val thinkingConfig: GeminiThinkingConfig? = null
 )
 
@@ -57,4 +58,16 @@ data class GeminiError(
     @param:Json(name = "code") val code: Int? = null,
     @param:Json(name = "message") val message: String? = null,
     @param:Json(name = "status") val status: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiModelsListResponse(
+    @param:Json(name = "models") val models: List<GeminiModelInfo>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiModelInfo(
+    @param:Json(name = "name") val name: String,
+    @param:Json(name = "displayName") val displayName: String? = null,
+    @param:Json(name = "supportedGenerationMethods") val supportedGenerationMethods: List<String>? = null
 )

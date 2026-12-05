@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path name="camera_photos" path="." />
-    <external-cache-path name="camera_photos_ext" path="." />
-    <files-path name="internal_photos" path="." />
-    <external-files-path name="external_photos" path="." />
-    <external-path name="external_storage" path="." />
+    <cache-path name="camera_photos" path="camera/" />
+    <external-cache-path name="camera_photos_ext" path="camera/" />
+    <cache-path name="camera_photos_root" path="." />
+    <external-cache-path name="camera_photos_ext_root" path="." />
 </paths>

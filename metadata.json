@@ -1,6 +1,6 @@
 {
-  "name": "AutoLens AI",
-  "description": "AutoLens AI - Smart vehicle scanner, AI visual identification, paint finish analysis, and technical specifications for all cars.",
+  "name": "Car 360",
+  "description": "Car 360 - AI automotive vision scanner, factory paint analyzer, and complete technical specification suite.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

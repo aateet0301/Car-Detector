@@ -8,19 +8,24 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -33,13 +38,13 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -55,6 +60,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -71,35 +78,30 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.R
-import com.example.model.SampleCar
 import com.example.ui.UiState
 import com.example.ui.components.CarResultView
-import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CarbonCard
 import com.example.ui.theme.CarbonCardBorder
 import com.example.ui.theme.CarbonDark
 import com.example.ui.theme.RacingRed
 import com.example.ui.theme.SpeedBlue
-import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
-import com.example.util.ImageUtils
 
 @Composable
 fun ScannerScreen(
     selectedUri: Uri?,
     selectedBitmap: Bitmap?,
-    selectedSampleCar: SampleCar?,
     uiState: UiState,
     hasApiKey: Boolean,
     onSelectUri: (Uri) -> Unit,
     onSelectBitmap: (Bitmap) -> Unit,
-    onSelectSampleCar: (SampleCar) -> Unit,
     onGetCameraUri: () -> Uri,
     onAnalyze: () -> Unit,
     onReset: () -> Unit,
@@ -112,7 +114,6 @@ fun ScannerScreen(
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var showPermissionDeniedDialog by remember { mutableStateOf(false) }
 
-    // Direct Bitmap Preview Capture (reliable fallback across all devices)
     val takePicturePreviewLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicturePreview()
     ) { bitmap: Bitmap? ->
@@ -121,7 +122,6 @@ fun ScannerScreen(
         }
     }
 
-    // High-resolution FileProvider TakePicture contract
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
@@ -131,7 +131,9 @@ fun ScannerScreen(
                 context.contentResolver.openInputStream(uri)?.use { stream ->
                     stream.available() > 0
                 } ?: false
-            } catch (_: Exception) { false }
+            } catch (_: Exception) {
+                false
+            }
         } else false
 
         if ((success || hasData) && uri != null) {
@@ -147,21 +149,20 @@ fun ScannerScreen(
             takePictureLauncher.launch(uri)
             launched = true
         } catch (_: ActivityNotFoundException) {
-            // Handled below
+            // Fall through to preview capture
         } catch (_: Exception) {
-            // Handled below
+            // Fall through to preview capture
         }
 
         if (!launched) {
             try {
                 takePicturePreviewLauncher.launch(null)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 Toast.makeText(context, "No camera application found on this device.", Toast.LENGTH_LONG).show()
             }
         }
     }
 
-    // Permission launcher for Camera
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
@@ -181,7 +182,6 @@ fun ScannerScreen(
         }
     }
 
-    // Photo gallery picker
     val pickImageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -190,13 +190,13 @@ fun ScannerScreen(
         }
     }
 
-    val hasSelectedImage = selectedUri != null || selectedBitmap != null || selectedSampleCar != null
+    val hasSelectedImage = selectedUri != null || selectedBitmap != null
 
     if (showPermissionDeniedDialog) {
         AlertDialog(
             onDismissRequest = { showPermissionDeniedDialog = false },
             title = { Text("Camera Permission Needed") },
-            text = { Text("AutoLens AI requires camera access to take car photographs. You can also pick an image from your gallery.") },
+            text = { Text("Car 360 uses your camera to photograph vehicles. You can also select a car photo from your gallery.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -211,23 +211,29 @@ fun ScannerScreen(
                 TextButton(onClick = { showPermissionDeniedDialog = false }) {
                     Text("Cancel")
                 }
-            }
+            },
+            containerColor = CarbonCard
         )
     }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 96.dp)
+        horizontalAlignment = Alignment.CenterHorizontally,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .widthIn(max = 640.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Optional API Key Connection Banner (Supports all key formats)
-                if (!hasApiKey) {
+                AnimatedVisibility(
+                    visible = !hasApiKey,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -240,40 +246,33 @@ fun ScannerScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Key,
-                                    contentDescription = null,
-                                    tint = SpeedBlue,
-                                    modifier = Modifier.size(18.dp)
+                            Icon(
+                                imageVector = Icons.Default.Key,
+                                contentDescription = null,
+                                tint = SpeedBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Connect Vision API Key",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = TextPrimary
                                 )
-                                Column {
-                                    Text(
-                                        text = "Connect Vision API Key",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = TextPrimary
-                                    )
-                                    Text(
-                                        text = "Supports all key formats (Gemini, OpenAI sk-..., Groq, or custom)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextSecondary,
-                                        fontSize = 11.sp
-                                    )
-                                }
+                                Text(
+                                    text = "Supports Gemini, OpenAI, Groq, OpenRouter & Claude with live model discovery",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
                             }
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(SpeedBlue)
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
                             ) {
                                 Text(
                                     text = "Connect",
@@ -286,17 +285,78 @@ fun ScannerScreen(
                     }
                 }
 
-                // Image Preview or Scanner Box
+                // Responsive Viewfinder / Image Preview Box
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 10f)
                         .testTag("scanner_preview_card"),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = CarbonCard),
-                    border = BorderStroke(1.2.dp, if (uiState is UiState.Error) RacingRed.copy(alpha = 0.85f) else CarbonCardBorder)
+                    border = BorderStroke(
+                        width = 1.2.dp,
+                        color = if (uiState is UiState.Error) RacingRed.copy(alpha = 0.85f) else CarbonCardBorder
+                    )
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val viewfinderHeight = maxHeight
+
+                        when {
+                            selectedBitmap != null -> Image(
+                                bitmap = selectedBitmap.asImageBitmap(),
+                                contentDescription = "Selected vehicle preview",
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                            selectedUri != null -> AsyncImage(
+                                model = selectedUri,
+                                contentDescription = "Selected vehicle preview",
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                            else -> {
+                                // Empty Viewfinder State with Corner HUD Reticles
+                                ViewfinderCornerReticles(modifier = Modifier.fillMaxSize())
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(66.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF0B2135))
+                                            .border(1.dp, SpeedBlue.copy(alpha = 0.45f), CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Image(
+                                            painter = painterResource(id = R.drawable.ic_car360_logo),
+                                            contentDescription = "Car 360 Scanner",
+                                            modifier = Modifier.size(48.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                    Text(
+                                        text = "Scan or Upload Any Car",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = TextPrimary,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "Snap a clear photo or upload from gallery to identify exact make, model, generation, and full OEM specifications.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp)
+                                    )
+                                }
+                            }
+                        }
+
                         if (uiState is UiState.Error && hasSelectedImage) {
                             Box(
                                 modifier = Modifier
@@ -325,102 +385,18 @@ fun ScannerScreen(
                                 }
                             }
                         }
-                        when {
-                            selectedBitmap != null -> {
-                                Image(
-                                    bitmap = selectedBitmap.asImageBitmap(),
-                                    contentDescription = "Selected vehicle preview",
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
-                            }
-                            selectedUri != null -> {
-                                AsyncImage(
-                                    model = selectedUri,
-                                    contentDescription = "Selected vehicle preview",
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
-                            }
-                            selectedSampleCar != null -> {
-                                Image(
-                                    painter = painterResource(id = selectedSampleCar.imageRes),
-                                    contentDescription = selectedSampleCar.name,
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
-                            }
-                            else -> {
-                                // Empty state waiting for capture or upload
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(24.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(68.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFF0B2135))
-                                            .border(1.dp, SpeedBlue.copy(alpha = 0.4f), CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Image(
-                                            painter = painterResource(id = R.drawable.ic_cars360_logo),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(52.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(14.dp))
-                                    Text(
-                                        text = "Scan or Upload Any Car",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = TextPrimary
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = "Snap a photo with camera or choose from gallery to identify make, model, year, and specifications.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondary,
-                                        lineHeight = 16.sp,
-                                        modifier = Modifier.padding(horizontal = 16.dp)
-                                    )
-                                }
-                            }
-                        }
 
-                        // Scanning Laser Beam Animation when loading
+                        // Container-aware Scanning Laser Sweep
                         if (uiState is UiState.Analyzing) {
                             val infiniteTransition = rememberInfiniteTransition(label = "scan_laser")
                             val laserProgress by infiniteTransition.animateFloat(
                                 initialValue = 0f,
                                 targetValue = 1f,
                                 animationSpec = infiniteRepeatable(
-                                    animation = tween(1500, easing = LinearEasing),
+                                    animation = tween(1400, easing = LinearEasing),
                                     repeatMode = RepeatMode.Reverse
                                 ),
                                 label = "laser_pos"
-                            )
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .align(Alignment.TopCenter)
-                                    .offset(y = (laserProgress * 220).dp)
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            listOf(
-                                                Color.Transparent,
-                                                SpeedBlue,
-                                                Color(0xFF00E5FF),
-                                                SpeedBlue,
-                                                Color.Transparent
-                                            )
-                                        )
-                                    )
                             )
 
                             Box(
@@ -439,22 +415,41 @@ fun ScannerScreen(
                                         modifier = Modifier.size(44.dp)
                                     )
                                     Text(
-                                        text = "AutoLens AI is analyzing vehicle...",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        text = "Car 360 is analyzing vehicle...",
+                                        style = MaterialTheme.typography.labelLarge,
                                         color = TextPrimary
                                     )
                                     Text(
-                                        text = "Matching body contours, headlights, and OEM paint",
+                                        text = "Inspecting badging, lighting & OEM paint",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = TextSecondary
                                     )
                                 }
                             }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .align(Alignment.TopCenter)
+                                    .offset(y = (viewfinderHeight - 3.dp) * laserProgress)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                Color.Transparent,
+                                                SpeedBlue,
+                                                Color(0xFF80F3FF),
+                                                SpeedBlue,
+                                                Color.Transparent
+                                            )
+                                        )
+                                    )
+                            )
                         }
                     }
                 }
 
-                // Camera & Gallery Action Buttons
+                // Primary Capture Actions
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -463,17 +458,18 @@ fun ScannerScreen(
                         onClick = { onCameraClick() },
                         modifier = Modifier
                             .weight(1f)
+                            .minimumInteractiveComponentSize()
                             .height(50.dp)
                             .testTag("btn_take_photo"),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = SpeedBlue,
                             contentColor = Color(0xFF002238)
                         ),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(14.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.CameraAlt,
-                            contentDescription = "Take Photo",
+                            contentDescription = "Camera",
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -484,9 +480,10 @@ fun ScannerScreen(
                         onClick = { pickImageLauncher.launch("image/*") },
                         modifier = Modifier
                             .weight(1f)
+                            .minimumInteractiveComponentSize()
                             .height(50.dp)
                             .testTag("btn_pick_gallery"),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, SpeedBlue.copy(alpha = 0.7f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = SpeedBlue)
                     ) {
@@ -500,8 +497,8 @@ fun ScannerScreen(
                     }
                 }
 
-                // Analyze Action Bar (when image is selected)
-                if (hasSelectedImage && uiState !is UiState.Analyzing) {
+                // Analyze & Reset Controls
+                AnimatedVisibility(visible = hasSelectedImage && uiState !is UiState.Analyzing) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -517,7 +514,7 @@ fun ScannerScreen(
                                 containerColor = Color(0xFF0284C7),
                                 contentColor = Color.White
                             ),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(14.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Search,
@@ -534,22 +531,23 @@ fun ScannerScreen(
                         OutlinedButton(
                             onClick = onReset,
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .height(50.dp)
                                 .testTag("btn_reset_scanner"),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.dp, CarbonCardBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = TextSecondary)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
-                                contentDescription = "Reset",
-                                modifier = Modifier.size(18.dp)
+                                contentDescription = "Clear selected image",
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
                 }
 
-                // Invalid Image / Error State Card
+                // Invalid Image / Error State
                 if (uiState is UiState.Error) {
                     Card(
                         modifier = Modifier
@@ -557,7 +555,7 @@ fun ScannerScreen(
                             .testTag("scanner_error_card"),
                         shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1014)),
-                        border = BorderStroke(1.5.dp, RacingRed.copy(alpha = 0.85f))
+                        border = BorderStroke(1.4.dp, RacingRed.copy(alpha = 0.85f))
                     ) {
                         Column(
                             modifier = Modifier
@@ -571,42 +569,38 @@ fun ScannerScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(46.dp)
+                                        .size(44.dp)
                                         .clip(CircleShape)
                                         .background(RacingRed.copy(alpha = 0.18f))
-                                        .border(1.2.dp, RacingRed, CircleShape),
+                                        .border(1.dp, RacingRed, CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Warning,
                                         contentDescription = "Invalid Image",
                                         tint = RacingRed,
-                                        modifier = Modifier.size(24.dp)
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Invalid Image",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        text = "Vehicle Scan Notice",
+                                        style = MaterialTheme.typography.titleSmall,
                                         color = RacingRed
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = uiState.message,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = TextPrimary,
-                                        fontSize = 13.sp,
-                                        lineHeight = 18.sp
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextPrimary
                                     )
                                 }
                             }
 
                             Text(
-                                text = "AutoLens AI requires a photo of an automobile (car, SUV, sedan, hatchback, truck, or van) to process specifications and paint details.",
+                                text = "Car 360 requires a clear photograph of an automobile (car, SUV, sedan, hatchback, truck, or van) to extract specifications.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary,
-                                fontSize = 11.sp,
-                                lineHeight = 15.sp
+                                color = TextSecondary
                             )
 
                             Row(
@@ -657,7 +651,6 @@ fun ScannerScreen(
             }
         }
 
-        // Systematic Results View with Scanned Car Photo & Specifications
         if (uiState is UiState.Success) {
             item {
                 CarResultView(
@@ -671,5 +664,32 @@ fun ScannerScreen(
                 )
             }
         }
+
+        item {
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun ViewfinderCornerReticles(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val pad = 16.dp.toPx()
+        val len = 20.dp.toPx()
+        val stroke = 2.dp.toPx()
+        val color = SpeedBlue.copy(alpha = 0.38f)
+
+        // Top-left
+        drawLine(color, Offset(pad, pad), Offset(pad + len, pad), strokeWidth = stroke)
+        drawLine(color, Offset(pad, pad), Offset(pad, pad + len), strokeWidth = stroke)
+        // Top-right
+        drawLine(color, Offset(size.width - pad, pad), Offset(size.width - pad - len, pad), strokeWidth = stroke)
+        drawLine(color, Offset(size.width - pad, pad), Offset(size.width - pad, pad + len), strokeWidth = stroke)
+        // Bottom-left
+        drawLine(color, Offset(pad, size.height - pad), Offset(pad + len, size.height - pad), strokeWidth = stroke)
+        drawLine(color, Offset(pad, size.height - pad), Offset(pad, size.height - pad - len), strokeWidth = stroke)
+        // Bottom-right
+        drawLine(color, Offset(size.width - pad, size.height - pad), Offset(size.width - pad - len, size.height - pad), strokeWidth = stroke)
+        drawLine(color, Offset(size.width - pad, size.height - pad), Offset(size.width - pad, size.height - pad - len), strokeWidth = stroke)
     }
 }

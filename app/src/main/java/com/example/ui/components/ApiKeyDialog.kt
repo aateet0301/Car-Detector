@@ -3,33 +3,39 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,13 +52,17 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.ApiKeyInfo
+import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CarbonCard
 import com.example.ui.theme.CarbonCardBorder
 import com.example.ui.theme.CarbonDark
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.RacingRed
 import com.example.ui.theme.SpeedBlue
@@ -66,13 +76,16 @@ fun ApiKeyDialog(
     apiKeyInfo: ApiKeyInfo,
     onSaveKey: (String) -> Unit,
     onDismiss: () -> Unit,
-    onTestKey: (suspend (String) -> Pair<Boolean, String>)? = null
+    onTestKey: (suspend (String) -> Pair<Boolean, String>)? = null,
+    onDetectProvider: (String) -> String = { "Auto-Detected" }
 ) {
     var keyInput by remember { mutableStateOf(apiKeyInfo.customKey) }
+    var isKeyVisible by remember { mutableStateOf(false) }
     var isTesting by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     val scope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
+    val detectedProvider = remember(keyInput) { onDetectProvider(keyInput) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -85,23 +98,24 @@ fun ApiKeyDialog(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF071B2C)),
+                        .background(Color(0xFF071B2C))
+                        .border(1.dp, SpeedBlue.copy(alpha = 0.4f), RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.ic_cars360_logo),
-                        contentDescription = "AutoLens AI",
+                        painter = painterResource(id = R.drawable.ic_car360_logo),
+                        contentDescription = "Car 360 Logo",
                         modifier = Modifier.size(30.dp)
                     )
                 }
                 Column {
                     Text(
-                        text = "Automotive AI Vision Key",
+                        text = "Car 360 Vision Key",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = TextPrimary
                     )
                     Text(
-                        text = "Universal Multimodal Vision (All Key Formats)",
+                        text = "Auto-Discovers Live Vision Models",
                         style = MaterialTheme.typography.labelSmall,
                         color = SpeedBlue
                     )
@@ -110,20 +124,23 @@ fun ApiKeyDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Key Status Chip
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(CarbonDark)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .border(1.dp, CarbonCardBorder, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -131,74 +148,110 @@ fun ApiKeyDialog(
                             modifier = Modifier
                                 .size(8.dp)
                                 .clip(CircleShape)
-                                .background(if (apiKeyInfo.hasKey) NeonGreen else Color(0xFFFFB300))
+                                .background(if (apiKeyInfo.hasKey) NeonGreen else AmberWarning)
                         )
                         Text(
-                            text = if (apiKeyInfo.hasKey) "Active API Key Configured" else "Using Smart On-Device Mode",
+                            text = if (apiKeyInfo.hasKey) "${apiKeyInfo.providerName} Active" else "Offline Mode Only",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (apiKeyInfo.hasKey) NeonGreen else Color(0xFFFFB300)
+                            color = if (apiKeyInfo.hasKey) NeonGreen else AmberWarning
                         )
                     }
                     Text(
                         text = apiKeyInfo.maskedKey,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                         color = TextMuted
                     )
                 }
 
                 Text(
-                    text = "Paste your API key below for vehicle scanning and specifications. All key types are supported (Google Gemini, OpenAI sk-..., Groq gsk_..., or any custom provider):",
+                    text = "Paste your API key for live AI vehicle identification. Car 360 automatically discovers active vision models from Gemini, OpenAI, Groq, OpenRouter, or Anthropic so scans keep working long-term without app updates.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                     lineHeight = 18.sp
                 )
 
-                // Input field + Paste button row
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(
-                        value = keyInput,
-                        onValueChange = {
-                            keyInput = it
-                            testResult = null
-                        },
-                        label = { Text("API Key") },
-                        placeholder = { Text("Paste your API key here...") },
-                        singleLine = true,
-                        trailingIcon = {
-                            TextButton(
+                OutlinedTextField(
+                    value = keyInput,
+                    onValueChange = {
+                        keyInput = it
+                        testResult = null
+                    },
+                    label = { Text("API Key") },
+                    placeholder = { Text("AIza..., sk-..., gsk_..., sk-or-...") },
+                    singleLine = true,
+                    visualTransformation = if (isKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { isKeyVisible = !isKeyVisible },
+                                modifier = Modifier.testTag("btn_toggle_key_visibility")
+                            ) {
+                                Icon(
+                                    imageVector = if (isKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (isKeyVisible) "Hide key" else "Show key",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
                                 onClick = {
                                     val clipText = clipboardManager.getText()?.text?.trim()
                                     if (!clipText.isNullOrBlank()) {
                                         keyInput = clipText
                                         testResult = null
                                     }
-                                }
+                                },
+                                modifier = Modifier.testTag("btn_paste_api_key")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.ContentPaste,
-                                    contentDescription = "Paste",
+                                    contentDescription = "Paste API Key",
                                     tint = SpeedBlue,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Paste", color = SpeedBlue, fontSize = 12.sp)
                             }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("input_api_key"),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = SpeedBlue,
-                            unfocusedBorderColor = CarbonCardBorder,
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary,
-                            focusedLabelColor = SpeedBlue
-                        ),
-                        shape = RoundedCornerShape(12.dp)
-                    )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input_api_key"),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SpeedBlue,
+                        unfocusedBorderColor = CarbonCardBorder,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        focusedLabelColor = SpeedBlue
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                if (keyInput.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = CarbonDark,
+                        border = BorderStroke(1.dp, SpeedBlue.copy(alpha = 0.3f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Detected Provider",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                            Text(
+                                text = detectedProvider,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = SpeedBlue
+                            )
+                        }
+                    }
                 }
 
-                // Test Key Action Row
                 if (onTestKey != null && keyInput.isNotBlank()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -214,7 +267,8 @@ fun ApiKeyDialog(
                                 }
                             },
                             enabled = !isTesting,
-                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.testTag("btn_test_api_key"),
+                            shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, SpeedBlue.copy(alpha = 0.6f))
                         ) {
                             if (isTesting) {
@@ -267,17 +321,27 @@ fun ApiKeyDialog(
                             text = testResult!!.second,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (testResult!!.first) NeonGreen else RacingRed,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp
+                            lineHeight = 16.sp
                         )
                     }
                 }
 
-                Text(
-                    text = "Key is saved locally on device. Tap 'Save Key' to start identifying cars.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = NeonGreen,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Encrypted locally with Android Keystore & sent via HTTPS headers only.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                }
             }
         },
         confirmButton = {
@@ -305,8 +369,8 @@ fun ApiKeyDialog(
                     },
                     modifier = Modifier.testTag("btn_clear_api_key"),
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF5252)),
-                    border = BorderStroke(1.dp, Color(0xFFFF5252).copy(alpha = 0.5f))
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RacingRed),
+                    border = BorderStroke(1.dp, RacingRed.copy(alpha = 0.5f))
                 ) {
                     Text("Clear")
                 }

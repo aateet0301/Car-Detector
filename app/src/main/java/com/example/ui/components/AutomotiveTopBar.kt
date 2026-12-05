@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Garage
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -30,6 +31,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +40,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -54,7 +57,6 @@ import com.example.ui.theme.TextSecondary
 
 @Composable
 fun AutomotiveTopBar(
-    historyCount: Int,
     hasApiKey: Boolean,
     onOpenApiKeyDialog: () -> Unit,
     modifier: Modifier = Modifier
@@ -64,64 +66,71 @@ fun AutomotiveTopBar(
         color = CarbonSurface,
         tonalElevation = 6.dp
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Branded Logo & App Name "AutoLens AI"
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Box(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color(0xFF071B2C))
-                            .border(1.dp, SpeedBlue.copy(alpha = 0.4f), RoundedCornerShape(12.dp)),
+                            .border(1.dp, SpeedBlue.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Image(
-                            painter = painterResource(id = R.drawable.ic_cars360_logo),
-                            contentDescription = "AutoLens AI Logo",
+                            painter = painterResource(id = R.drawable.ic_car360_logo),
+                            contentDescription = "Car 360 Logo",
                             modifier = Modifier.size(34.dp)
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "AutoLens AI",
+                            text = "Car 360",
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 0.5.sp
+                                letterSpacing = 0.4.sp
                             ),
-                            color = TextPrimary
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Vehicle Scanner & Specs",
+                            text = "AI Vehicle Scanner & Specs",
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                // API Key / Vision Settings Button
+                Spacer(modifier = Modifier.width(8.dp))
+
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(22.dp))
                         .background(CarbonCard)
                         .border(
                             1.dp,
-                            if (hasApiKey) SpeedBlue.copy(alpha = 0.4f) else AmberWarning.copy(alpha = 0.6f),
-                            RoundedCornerShape(20.dp)
+                            if (hasApiKey) SpeedBlue.copy(alpha = 0.45f) else AmberWarning.copy(alpha = 0.65f),
+                            RoundedCornerShape(22.dp)
                         )
                         .clickable(onClick = onOpenApiKeyDialog)
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                        .testTag("btn_topbar_api_key")
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag("btn_topbar_api_key"),
+                    contentAlignment = Alignment.Center
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -135,18 +144,20 @@ fun AutomotiveTopBar(
                         )
                         Icon(
                             imageVector = Icons.Default.Key,
-                            contentDescription = null,
+                            contentDescription = "Vision API Key Settings",
                             tint = if (hasApiKey) SpeedBlue else AmberWarning,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = if (hasApiKey) "API Key" else "Add Key",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (hasApiKey) TextPrimary else AmberWarning
+                            text = if (hasApiKey) "Vision Key" else "Add Key",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (hasApiKey) TextPrimary else AmberWarning,
+                            maxLines = 1
                         )
                     }
                 }
             }
+            HorizontalDivider(color = CarbonCardBorder.copy(alpha = 0.55f), thickness = 0.75.dp)
         }
     }
 }
@@ -158,84 +169,87 @@ fun AutomotiveBottomNav(
     onNavigate: (AppScreen) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    NavigationBar(
-        modifier = modifier.navigationBarsPadding(),
-        containerColor = CarbonSurface,
-        tonalElevation = 8.dp
-    ) {
-        NavigationBarItem(
-            modifier = Modifier.testTag("nav_scanner"),
-            selected = currentScreen == AppScreen.SCANNER,
-            onClick = { onNavigate(AppScreen.SCANNER) },
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.DirectionsCar,
-                    contentDescription = "Scanner",
-                    modifier = Modifier.size(24.dp)
+    Column(modifier = modifier.fillMaxWidth()) {
+        HorizontalDivider(color = CarbonCardBorder.copy(alpha = 0.55f), thickness = 0.75.dp)
+        NavigationBar(
+            modifier = Modifier.navigationBarsPadding(),
+            containerColor = CarbonSurface,
+            tonalElevation = 8.dp
+        ) {
+            NavigationBarItem(
+                modifier = Modifier.testTag("nav_scanner"),
+                selected = currentScreen == AppScreen.SCANNER,
+                onClick = { onNavigate(AppScreen.SCANNER) },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.DirectionsCar,
+                        contentDescription = "Scanner",
+                        modifier = Modifier.size(24.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = "Scanner",
+                        fontWeight = if (currentScreen == AppScreen.SCANNER) FontWeight.Bold else FontWeight.Medium
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = SpeedBlue,
+                    selectedTextColor = SpeedBlue,
+                    unselectedIconColor = TextMuted,
+                    unselectedTextColor = TextMuted,
+                    indicatorColor = CarbonCard
                 )
-            },
-            label = {
-                Text(
-                    text = "Scanner",
-                    fontWeight = if (currentScreen == AppScreen.SCANNER) FontWeight.Bold else FontWeight.Normal
-                )
-            },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = SpeedBlue,
-                selectedTextColor = SpeedBlue,
-                unselectedIconColor = TextMuted,
-                unselectedTextColor = TextMuted,
-                indicatorColor = CarbonCard
             )
-        )
 
-        NavigationBarItem(
-            modifier = Modifier.testTag("nav_garage"),
-            selected = currentScreen == AppScreen.GARAGE,
-            onClick = { onNavigate(AppScreen.GARAGE) },
-            icon = {
-                if (historyCount > 0) {
-                    BadgedBox(
-                        badge = {
-                            Badge(
-                                containerColor = SpeedBlue,
-                                contentColor = Color(0xFF002238)
-                            ) {
-                                Text(
-                                    text = historyCount.toString(),
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 10.sp
-                                )
+            NavigationBarItem(
+                modifier = Modifier.testTag("nav_garage"),
+                selected = currentScreen == AppScreen.GARAGE,
+                onClick = { onNavigate(AppScreen.GARAGE) },
+                icon = {
+                    if (historyCount > 0) {
+                        BadgedBox(
+                            badge = {
+                                Badge(
+                                    containerColor = SpeedBlue,
+                                    contentColor = Color(0xFF002238)
+                                ) {
+                                    Text(
+                                        text = historyCount.toString(),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp
+                                    )
+                                }
                             }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Garage,
+                                contentDescription = "My Garage",
+                                modifier = Modifier.size(24.dp)
+                            )
                         }
-                    ) {
+                    } else {
                         Icon(
                             imageVector = Icons.Default.Garage,
                             contentDescription = "My Garage",
                             modifier = Modifier.size(24.dp)
                         )
                     }
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.Garage,
-                        contentDescription = "My Garage",
-                        modifier = Modifier.size(24.dp)
+                },
+                label = {
+                    Text(
+                        text = "My Garage",
+                        fontWeight = if (currentScreen == AppScreen.GARAGE) FontWeight.Bold else FontWeight.Medium
                     )
-                }
-            },
-            label = {
-                Text(
-                    text = "My Garage",
-                    fontWeight = if (currentScreen == AppScreen.GARAGE) FontWeight.Bold else FontWeight.Normal
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = SpeedBlue,
+                    selectedTextColor = SpeedBlue,
+                    unselectedIconColor = TextMuted,
+                    unselectedTextColor = TextMuted,
+                    indicatorColor = CarbonCard
                 )
-            },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = SpeedBlue,
-                selectedTextColor = SpeedBlue,
-                unselectedIconColor = TextMuted,
-                unselectedTextColor = TextMuted,
-                indicatorColor = CarbonCard
             )
-        )
+        }
     }
 }

@@ -5,12 +5,9 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.ApiKeyManager
 import com.example.data.CarAnalyzerRepository
 import com.example.data.local.CarScanEntity
-import com.example.model.CarDataRepository
 import com.example.model.CarIdentificationResult
-import com.example.model.SampleCar
 import com.example.util.ImageUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,12 +29,12 @@ data class ApiKeyInfo(
     val hasKey: Boolean,
     val maskedKey: String,
     val isCustom: Boolean,
-    val customKey: String
+    val customKey: String,
+    val providerName: String
 )
 
 enum class AppScreen {
     SCANNER,
-    SHOWCASE,
     GARAGE
 }
 
@@ -65,20 +62,30 @@ class CarViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedBitmap = MutableStateFlow<Bitmap?>(null)
     val selectedBitmap: StateFlow<Bitmap?> = _selectedBitmap.asStateFlow()
 
-    private val _selectedSampleCar = MutableStateFlow<SampleCar?>(null)
-    val selectedSampleCar: StateFlow<SampleCar?> = _selectedSampleCar.asStateFlow()
-
     private val _uiState = MutableStateFlow<UiState>(UiState.Idle)
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            ImageUtils.cleanupStaleTempFiles(getApplication())
+        }
+    }
+
     private fun loadApiKeyInfo(): ApiKeyInfo {
         val custom = apiKeyManager.getCustomApiKey()
+        val hasKey = apiKeyManager.hasValidApiKey()
         return ApiKeyInfo(
-            hasKey = apiKeyManager.hasValidApiKey(),
+            hasKey = hasKey,
             maskedKey = apiKeyManager.getMaskedKey(),
             isCustom = custom.isNotBlank(),
-            customKey = custom
+            customKey = custom,
+            providerName = if (hasKey) apiKeyManager.detectProvider().displayName else "Not Configured"
         )
+    }
+
+    fun detectProviderDisplayName(rawKey: String): String {
+        val trimmed = rawKey.trim()
+        return if (trimmed.isBlank()) "None" else apiKeyManager.detectProvider(trimmed).displayName
     }
 
     fun updateApiKey(key: String) {
@@ -88,8 +95,7 @@ class CarViewModel(application: Application) : AndroidViewModel(application) {
             apiKeyManager.setCustomApiKey(key)
         }
         _apiKeyInfo.value = loadApiKeyInfo()
-        // Re-analyze if an image is currently selected
-        if (_selectedUri.value != null || _selectedBitmap.value != null || _selectedSampleCar.value != null) {
+        if (_selectedUri.value != null || _selectedBitmap.value != null) {
             analyzeCurrentVehicle()
         }
     }
@@ -127,23 +133,12 @@ class CarViewModel(application: Application) : AndroidViewModel(application) {
         _currentScreen.value = screen
     }
 
-    fun selectSampleCar(sampleCar: SampleCar, analyzeImmediately: Boolean = true) {
-        _selectedSampleCar.value = sampleCar
-        _selectedUri.value = null
-        _selectedBitmap.value = null
-        _uiState.value = UiState.Idle
-        if (analyzeImmediately) {
-            analyzeCurrentVehicle()
-        }
-    }
-
     fun selectImageUri(uri: Uri, autoAnalyze: Boolean = true) {
         viewModelScope.launch(Dispatchers.IO) {
             val (cachedUri, bitmap) = ImageUtils.cacheImageAndDecode(getApplication(), uri)
             withContext(Dispatchers.Main) {
                 _selectedBitmap.value = bitmap
                 _selectedUri.value = cachedUri
-                _selectedSampleCar.value = null
                 _uiState.value = UiState.Idle
                 if (autoAnalyze) {
                     analyzeCurrentVehicle()
@@ -154,7 +149,6 @@ class CarViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectBitmap(bitmap: Bitmap, autoAnalyze: Boolean = true) {
         _selectedBitmap.value = bitmap
-        _selectedSampleCar.value = null
         _selectedUri.value = null
         _uiState.value = UiState.Idle
         if (autoAnalyze) {
@@ -163,12 +157,11 @@ class CarViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun analyzeCurrentVehicle(preferredModel: String? = null) {
-        val sample = _selectedSampleCar.value
         val uri = _selectedUri.value
         val bitmap = _selectedBitmap.value
 
-        if (sample == null && uri == null && bitmap == null) {
-            _uiState.value = UiState.Error("Please select or capture a car image first")
+        if (uri == null && bitmap == null) {
+            _uiState.value = UiState.Error("Please select or capture a car image first.")
             return
         }
 
@@ -177,13 +170,12 @@ class CarViewModel(application: Application) : AndroidViewModel(application) {
             val result = repository.analyzeCarImage(
                 bitmap = bitmap,
                 imageUri = uri,
-                sampleResId = sample?.imageRes,
                 preferredModelOverride = preferredModel
             )
             result.onSuccess { identification ->
                 _uiState.value = UiState.Success(identification)
             }.onFailure { error ->
-                _uiState.value = UiState.Error(error.localizedMessage ?: "Failed to analyze car image")
+                _uiState.value = UiState.Error(error.localizedMessage ?: "Failed to analyze car image.")
             }
         }
     }
@@ -203,7 +195,6 @@ class CarViewModel(application: Application) : AndroidViewModel(application) {
     fun reset() {
         _selectedUri.value = null
         _selectedBitmap.value = null
-        _selectedSampleCar.value = null
         _uiState.value = UiState.Idle
     }
 }

@@ -25,7 +25,6 @@ import com.example.ui.components.AutomotiveBottomNav
 import com.example.ui.components.AutomotiveTopBar
 import com.example.ui.screens.GarageHistoryScreen
 import com.example.ui.screens.ScannerScreen
-import com.example.ui.screens.ShowcaseScreen
 import com.example.ui.theme.CarbonDark
 import com.example.ui.theme.MyApplicationTheme
 
@@ -50,13 +49,11 @@ fun MainContent(viewModel: CarViewModel) {
     val scanHistory by viewModel.scanHistory.collectAsState()
     val selectedUri by viewModel.selectedUri.collectAsState()
     val selectedBitmap by viewModel.selectedBitmap.collectAsState()
-    val selectedSampleCar by viewModel.selectedSampleCar.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
     val apiKeyInfo by viewModel.apiKeyInfo.collectAsState()
 
     var showApiKeyDialog by remember { mutableStateOf(false) }
 
-    // Handle back button on secondary screens
     if (currentScreen != AppScreen.SCANNER) {
         BackHandler {
             viewModel.navigateTo(AppScreen.SCANNER)
@@ -69,7 +66,6 @@ fun MainContent(viewModel: CarViewModel) {
             .background(CarbonDark),
         topBar = {
             AutomotiveTopBar(
-                historyCount = scanHistory.size,
                 hasApiKey = apiKeyInfo.hasKey,
                 onOpenApiKeyDialog = { showApiKeyDialog = true }
             )
@@ -93,26 +89,16 @@ fun MainContent(viewModel: CarViewModel) {
                     ScannerScreen(
                         selectedUri = selectedUri,
                         selectedBitmap = selectedBitmap,
-                        selectedSampleCar = selectedSampleCar,
                         uiState = uiState,
                         hasApiKey = apiKeyInfo.hasKey,
                         onSelectUri = { viewModel.selectImageUri(it) },
                         onSelectBitmap = { viewModel.selectBitmap(it) },
-                        onSelectSampleCar = { viewModel.selectSampleCar(it) },
                         onGetCameraUri = { viewModel.createCameraUri() },
                         onAnalyze = { viewModel.analyzeCurrentVehicle() },
                         onReset = { viewModel.reset() },
                         onOpenApiKeyDialog = { showApiKeyDialog = true },
                         onOverrideModel = { viewModel.overrideModel(it) },
                         onDismissApiWarning = { viewModel.dismissApiWarning() }
-                    )
-                }
-                AppScreen.SHOWCASE -> {
-                    ShowcaseScreen(
-                        onSelectAndAnalyze = { car ->
-                            viewModel.selectSampleCar(car, analyzeImmediately = true)
-                            viewModel.navigateTo(AppScreen.SCANNER)
-                        }
                     )
                 }
                 AppScreen.GARAGE -> {
@@ -130,7 +116,8 @@ fun MainContent(viewModel: CarViewModel) {
                     apiKeyInfo = apiKeyInfo,
                     onSaveKey = { viewModel.updateApiKey(it) },
                     onDismiss = { showApiKeyDialog = false },
-                    onTestKey = { viewModel.testApiKey(it) }
+                    onTestKey = { viewModel.testApiKey(it) },
+                    onDetectProvider = { viewModel.detectProviderDisplayName(it) }
                 )
             }
         }

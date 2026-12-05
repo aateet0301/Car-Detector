@@ -2,7 +2,6 @@ package com.example.data
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import com.example.data.local.AppDatabase
 import com.example.data.local.CarScanEntity
@@ -20,8 +19,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
 
 class InvalidCarImageException(
     message: String = "Invalid image: Please provide a car image. Unable to process."
@@ -29,42 +31,36 @@ class InvalidCarImageException(
 
 class CarAnalyzerRepository(private val context: Context) {
 
-    private fun isNotCarResponse(rawText: String): Boolean {
-        val trimmed = rawText.trim()
-        return trimmed.startsWith("INVALID_IMAGE_NOT_A_CAR", ignoreCase = true) ||
-            trimmed.startsWith("NOT_A_CAR", ignoreCase = true) ||
-            trimmed.contains("INVALID_IMAGE_NOT_A_CAR", ignoreCase = true) ||
-            trimmed.contains("NOT_A_CAR:", ignoreCase = true) ||
-            trimmed.contains("does not depict a car", ignoreCase = true) ||
-            trimmed.contains("does not contain a car", ignoreCase = true) ||
-            trimmed.contains("does not appear to be a car", ignoreCase = true) ||
-            trimmed.contains("not an automobile", ignoreCase = true) ||
-            trimmed.contains("no vehicle found", ignoreCase = true) ||
-            (trimmed.contains("not a car", ignoreCase = true) && !trimmed.contains("Make & Model", ignoreCase = true)) ||
-            (trimmed.contains("is not a vehicle", ignoreCase = true) && !trimmed.contains("Make & Model", ignoreCase = true))
-    }
-
-    private val db = AppDatabase.getDatabase(context)
+    private val appContext = context.applicationContext
+    private val db = AppDatabase.getDatabase(appContext)
     private val dao = db.carScanDao()
-    private val apiKeyManager = ApiKeyManager(context)
+    private val apiKeyManager = ApiKeyManager(appContext)
 
     fun getApiKeyManager(): ApiKeyManager = apiKeyManager
 
     fun getScanHistory(): Flow<List<CarScanEntity>> = dao.getAllScans()
 
     suspend fun deleteScan(scan: CarScanEntity) = withContext(Dispatchers.IO) {
+        ImageUtils.deletePersistentImageIfOwned(appContext, scan.imageUri)
         dao.deleteScan(scan)
     }
 
     suspend fun clearHistory() = withContext(Dispatchers.IO) {
+        dao.getAllScansOnce().forEach { scan ->
+            ImageUtils.deletePersistentImageIfOwned(appContext, scan.imageUri)
+        }
         dao.clearAll()
     }
 
-    suspend fun saveScan(result: CarIdentificationResult, imageUri: String?, sampleResId: Int?) = withContext(Dispatchers.IO) {
+    suspend fun saveScan(
+        result: CarIdentificationResult,
+        persistentImageUri: String?
+    ) = withContext(Dispatchers.IO) {
         if (!result.isCarDetected) return@withContext
         val entity = CarScanEntity(
             makeModel = result.makeAndModel,
             yearGen = result.estimatedYearGen,
+            vehicleSegment = result.vehicleSegment,
             exteriorColor = result.exteriorColor,
             colorFinish = result.colorDetails.finishType,
             colorCode = result.colorDetails.factoryPaintCode,
@@ -75,11 +71,16 @@ class CarAnalyzerRepository(private val context: Context) {
             enginePowertrain = result.enginePowertrain,
             drivetrain = result.drivetrain,
             horsepower = result.horsepower,
+            torque = result.torque,
+            transmission = result.transmission,
+            fuelType = result.fuelType,
+            topSpeedMileage = result.topSpeedMileage,
+            dimensionsWeight = result.dimensionsWeight,
             notableFeatures = result.notableFeatures,
             confidenceLevel = result.confidenceLevel,
             rawResponse = result.rawFormattedResponse,
-            imageUri = imageUri,
-            sampleDrawableRes = sampleResId,
+            imageUri = persistentImageUri,
+            sampleDrawableRes = null,
             isCarDetected = result.isCarDetected
         )
         dao.insertScan(entity)
@@ -88,54 +89,31 @@ class CarAnalyzerRepository(private val context: Context) {
     suspend fun analyzeCarImage(
         bitmap: Bitmap?,
         imageUri: Uri?,
-        sampleResId: Int? = null,
         preferredModelOverride: String? = null
     ): Result<CarIdentificationResult> = withContext(Dispatchers.IO) {
         try {
-            // Check sample car first if provided
-            if (sampleResId != null) {
-                val matchingSample = CarDataRepository.sampleRealCars.find { it.imageRes == sampleResId }
-                if (matchingSample != null) {
-                    saveScan(matchingSample.defaultResult, null, sampleResId)
-                    return@withContext Result.success(matchingSample.defaultResult)
-                }
-            }
-
-            // High efficiency bitmap resolution
             var resolvedBitmap: Bitmap? = when {
                 bitmap != null && !bitmap.isRecycled -> ImageUtils.scaleDownBitmap(bitmap, 1280)
-                imageUri != null -> ImageUtils.decodeSampledBitmapFromUri(context, imageUri, 1280, 1280)
+                imageUri != null -> ImageUtils.decodeSampledBitmapFromUri(appContext, imageUri, 1280, 1280)
                 else -> null
             }
 
-            // Direct stream fallback if initial decode returned null
-            if (resolvedBitmap == null && imageUri != null) {
-                resolvedBitmap = try {
-                    context.contentResolver.openInputStream(imageUri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream)
-                    }?.let { ImageUtils.scaleDownBitmap(it, 1280) }
-                } catch (_: Throwable) {
-                    null
-                }
-            }
-
-            // Fallback if bitmap could not be decoded
             if (resolvedBitmap == null) {
-                val safeFallback = CarDataRepository.createEstimatedIdentification(
-                    detectedColor = "Superior White",
-                    aspectRatio = 1.35f,
-                    uniqueSeed = (imageUri?.hashCode() ?: 42),
-                    preferredModelName = preferredModelOverride ?: "Maruti Suzuki 800"
+                return@withContext Result.failure(
+                    IllegalArgumentException("Could not read this image file. Please select or capture a clearer car photo.")
                 )
-                saveScan(safeFallback, imageUri?.toString(), sampleResId)
-                return@withContext Result.success(safeFallback)
             }
 
             val colorInfo = ImageUtils.extractVehicleColorDetails(resolvedBitmap)
             val aspectRatio = resolvedBitmap.width.toFloat() / resolvedBitmap.height.toFloat().coerceAtLeast(1f)
-            val imageSeed = resolvedBitmap.width * 31 + resolvedBitmap.height + (resolvedBitmap.getPixel(resolvedBitmap.width / 2, resolvedBitmap.height / 2) and 0xFFFFFF)
+            val imageSeed = resolvedBitmap.width * 31 + resolvedBitmap.height +
+                (resolvedBitmap.getPixel(resolvedBitmap.width / 2, resolvedBitmap.height / 2) and 0xFFFFFF)
 
-            // If user explicitly chose to override the model (e.g. Maruti 800 or Swift or Thar)
+            // Persist thumbnail in app filesDir so Garage photos survive cache clearing
+            val persistentUri = ImageUtils.savePersistentGarageImage(appContext, resolvedBitmap)
+                ?: imageUri?.toString()
+
+            // Explicit user model override
             if (!preferredModelOverride.isNullOrBlank()) {
                 val profile = CarDataRepository.findProfileByName(preferredModelOverride)
                 if (profile != null) {
@@ -145,7 +123,7 @@ class CarAnalyzerRepository(private val context: Context) {
                         colorInfo = colorInfo,
                         isFallback = false
                     )
-                    saveScan(customResult, imageUri?.toString(), sampleResId)
+                    saveScan(customResult, persistentUri)
                     return@withContext Result.success(customResult)
                 }
             }
@@ -154,146 +132,95 @@ class CarAnalyzerRepository(private val context: Context) {
             val hasApiKey = effectiveApiKey.isNotBlank()
             var detectedApiWarning: String? = null
 
-            // When user provides an active Gemini API key, run live multimodal vision analysis
             if (hasApiKey) {
                 val base64Data = ImageUtils.bitmapToBase64Jpeg(resolvedBitmap, quality = 85)
+                val provider = apiKeyManager.detectProvider(effectiveApiKey)
 
-                val systemInstructionText = """
-You are AutoLens AI Automotive Vision Specialist.
-
-MANDATORY AUTOMOTIVE VERIFICATION:
-Inspect this image carefully before analyzing. Does this image clearly depict a car, automobile, truck, SUV, van, coupe, sedan, hatchback, or motor vehicle?
-If the image does NOT depict an automobile or car (for example: a human person, selfie, face, pet or animal, food, nature landscape, building room, electronic device, furniture, document, or random non-vehicle object):
-You MUST immediately output:
-NOT_A_CAR: [Brief explanation of what the image actually shows]
-Do NOT provide car specifications, do NOT guess a car model, and do NOT output any car details for non-car images!
-
-If the image DOES depict an automobile:
-Output your findings in this systematic structure:
-
-**Make & Model:** [Exact vehicle brand and model, e.g., Maruti Suzuki 800, Maruti Suzuki Swift, Maruti Suzuki Alto, Hyundai Creta, Mahindra Thar, Tata Nexon, Honda City, Toyota Innova Crysta, Audi RS6 Avant, Porsche 911 Carrera, etc.]
-**Estimated Year/Gen:** [e.g., 1986–2014 (SB308 Generation) or 2020–Present]
-**Vehicle Segment:** [e.g., Entry Micro Hatchback (A-Segment) or Compact SUV or Luxury Wagon]
-**Exterior Color:** [Exact paint color visible, e.g., Superior White, Solid Red, Silky Silver, Nardo Gray, Napoli Black]
-* **Paint Finish:** [High-Gloss Solid Clearcoat / Multi-Coat Metallic / Pearlescent / Matte]
-* **Factory Paint Code:** [e.g., 26U, Z4Q, Z2S, LY7C]
-* **Color Shade & Tone:** [Tone, clearcoat depth, reflections]
-* **Two-Tone & Accent Details:** [Bumpers, grille, wheels, roof]
-**Body Style:** [e.g., 5-Door Hatchback, 4-Door Sedan, 5-Door SUV, Coupe, Wagon]
-
-**Key Specifications (Typical for this model):**
-* **Engine/Powertrain:** [Displacement, engine code, cylinder count, induction]
-* **Drivetrain:** [e.g., Front-Wheel Drive (FWD), 4x4, Rear-Wheel Drive (RWD), Quattro AWD]
-* **Horsepower:** [e.g., 37 bhp @ 5000 RPM, 89 bhp, 150 bhp, ~591 hp]
-* **Torque:** [e.g., 59 Nm @ 2500 RPM, 113 Nm, 320 Nm, 800 Nm]
-* **Transmission:** [e.g., 4-Speed Manual, 5-Speed Manual, 6-Speed Automatic, 7-Speed DCT]
-* **Fuel Type:** [e.g., Petrol / CNG / Diesel / Hybrid]
-* **Mileage & Speed:** [Top speed and typical fuel economy]
-* **Dimensions & Weight:** [Length x Width x Height, Curb Weight]
-* **Notable Features:** [Iconic styling cues, grille shape, lights, badging]
-**Confidence Level:** [e.g., High - Distinctive Visual Verification]
-                """.trimIndent()
-
-                val requestPrompt = "Scan this photo. Is this a car? If not a car, respond with NOT_A_CAR. If it is a car, identify the exact make and model with its complete systematic specifications report."
-
-                val request = GeminiRequest(
-                    contents = listOf(
-                        GeminiContent(
-                            parts = listOf(
-                                GeminiPart(text = requestPrompt),
-                                GeminiPart(
-                                    inlineData = GeminiInlineData(
-                                        mimeType = "image/jpeg",
-                                        data = base64Data
-                                    )
-                                )
-                            )
+                when (provider) {
+                    VisionProvider.OPENAI,
+                    VisionProvider.GROQ,
+                    VisionProvider.OPENROUTER -> {
+                        val cloudOutcome = analyzeWithOpenAiCompatibleProvider(
+                            provider = provider,
+                            apiKey = effectiveApiKey,
+                            base64Image = base64Data
                         )
-                    ),
-                    systemInstruction = GeminiContent(
-                        parts = listOf(GeminiPart(text = systemInstructionText))
-                    ),
-                    generationConfig = GeminiGenerationConfig(
-                        temperature = 0.1f,
-                        maxOutputTokens = 1200
-                    )
-                )
-
-                // Check if key is formatted for OpenAI / Groq / OpenRouter
-                if (effectiveApiKey.startsWith("sk-") || effectiveApiKey.startsWith("gsk_")) {
-                    val visionText = callOpenAiCompatibleVision(
-                        apiKey = effectiveApiKey,
-                        base64Image = base64Data,
-                        prompt = requestPrompt
-                    )
-                    if (!visionText.isNullOrBlank()) {
-                        if (isNotCarResponse(visionText)) {
+                        if (cloudOutcome.isNotCar) {
+                            ImageUtils.deletePersistentImageIfOwned(appContext, persistentUri)
                             return@withContext Result.failure(InvalidCarImageException())
                         }
-                        val parsed = parseCarResponse(visionText, colorInfo)
-                        saveScan(parsed, imageUri?.toString(), sampleResId)
-                        return@withContext Result.success(parsed)
-                    }
-                }
-
-                // High-availability candidate model list with automatic failover
-                val candidateModels = listOf(
-                    "gemini-2.5-flash",
-                    "gemini-flash-latest",
-                    "gemini-2.5-pro",
-                    "gemini-3.5-flash",
-                    "gemini-3.8-flash"
-                )
-
-                for (model in candidateModels) {
-                    try {
-                        val response = GeminiApiClient.apiService.generateContent(model, effectiveApiKey, request)
-                        val text = response.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text
-                        if (!text.isNullOrBlank()) {
-                            if (isNotCarResponse(text)) {
-                                return@withContext Result.failure(InvalidCarImageException())
-                            }
-                            val parsed = parseCarResponse(text, colorInfo)
-                            saveScan(parsed, imageUri?.toString(), sampleResId)
+                        if (!cloudOutcome.rawText.isNullOrBlank()) {
+                            val parsed = parseCarResponse(
+                                rawText = cloudOutcome.rawText,
+                                colorInfo = colorInfo,
+                                providerLabel = provider.displayName
+                            )
+                            saveScan(parsed, persistentUri)
                             return@withContext Result.success(parsed)
                         }
-                    } catch (e: retrofit2.HttpException) {
-                        val code = e.code()
-                        val errorBody = try { e.response()?.errorBody()?.string() } catch (_: Exception) { "" }
+                        detectedApiWarning = cloudOutcome.warning
+                            ?: "${provider.displayName} could not complete live vision scan. Showing offline match below."
+                    }
 
-                        // Transient server errors (503 Service Unavailable / Model Overloaded, 500, 502, 504, 429)
-                        if (code in listOf(503, 500, 502, 504, 429)) {
-                            // Do NOT break! Model is temporarily overloaded. Try next candidate model!
-                            delay(350)
-                            continue
-                        } else if (code == 400 && (errorBody?.contains("API_KEY_INVALID", ignoreCase = true) == true || errorBody?.contains("not valid", ignoreCase = true) == true)) {
-                            // Non-Google key or custom format: smoothly proceed to on-device engine
-                            break
-                        } else if (code == 403 && (errorBody?.contains("leaked", ignoreCase = true) == true || errorBody?.contains("revoked", ignoreCase = true) == true)) {
-                            detectedApiWarning = "API Key Notice: This key was revoked. You can change it in the Vision Key dialog."
-                            break
-                        } else if (code == 403) {
-                            detectedApiWarning = "API Key Notice: Permission denied (HTTP 403). Ensure vision permissions are enabled."
-                            break
-                        } else {
-                            // 404 or other model-specific error: try next candidate model!
-                            continue
+                    VisionProvider.ANTHROPIC -> {
+                        val cloudOutcome = analyzeWithAnthropic(
+                            apiKey = effectiveApiKey,
+                            base64Image = base64Data
+                        )
+                        if (cloudOutcome.isNotCar) {
+                            ImageUtils.deletePersistentImageIfOwned(appContext, persistentUri)
+                            return@withContext Result.failure(InvalidCarImageException())
                         }
-                    } catch (_: Exception) {
-                        // Connection timeout or socket error: try next model
-                        continue
+                        if (!cloudOutcome.rawText.isNullOrBlank()) {
+                            val parsed = parseCarResponse(
+                                rawText = cloudOutcome.rawText,
+                                colorInfo = colorInfo,
+                                providerLabel = provider.displayName
+                            )
+                            saveScan(parsed, persistentUri)
+                            return@withContext Result.success(parsed)
+                        }
+                        detectedApiWarning = cloudOutcome.warning
+                            ?: "Anthropic Vision could not complete live scan. Showing offline match below."
+                    }
+
+                    VisionProvider.GEMINI,
+                    VisionProvider.CUSTOM -> {
+                        val cloudOutcome = analyzeWithGemini(
+                            apiKey = effectiveApiKey,
+                            base64Image = base64Data
+                        )
+                        if (cloudOutcome.isNotCar) {
+                            ImageUtils.deletePersistentImageIfOwned(appContext, persistentUri)
+                            return@withContext Result.failure(InvalidCarImageException())
+                        }
+                        if (!cloudOutcome.rawText.isNullOrBlank()) {
+                            val parsed = parseCarResponse(
+                                rawText = cloudOutcome.rawText,
+                                colorInfo = colorInfo,
+                                providerLabel = "Gemini Vision AI"
+                            )
+                            saveScan(parsed, persistentUri)
+                            return@withContext Result.success(parsed)
+                        }
+                        detectedApiWarning = cloudOutcome.warning
                     }
                 }
             }
 
-            // On-Device validation: verify image contains vehicle structure before estimating
-            if (sampleResId == null && preferredModelOverride == null && ImageUtils.isLikelyNonCarImage(resolvedBitmap)) {
+            // On-device structural check before offline estimation
+            if (preferredModelOverride == null && ImageUtils.isLikelyNonCarImage(resolvedBitmap)) {
+                ImageUtils.deletePersistentImageIfOwned(appContext, persistentUri)
                 return@withContext Result.failure(InvalidCarImageException())
             }
 
-            // High Precision AutoLens AI On-Device Automotive Engine
-            // Matches body silhouette, aspect ratio, and extracted factory paint color
-            val accurateResult = CarDataRepository.createEstimatedIdentification(
+            val fallbackWarning = detectedApiWarning ?: if (!hasApiKey) {
+                "Offline Pattern Mode active. Connect a free API key in Vision Key for exact AI identification of any car worldwide."
+            } else {
+                "Cloud Vision temporarily unreachable. Showing closest offline profile — tap a model chip below to verify."
+            }
+
+            val estimatedResult = CarDataRepository.createEstimatedIdentification(
                 detectedColor = colorInfo.colorName,
                 aspectRatio = aspectRatio,
                 uniqueSeed = imageSeed,
@@ -301,36 +228,496 @@ Output your findings in this systematic structure:
                 preferredModelName = preferredModelOverride
             ).copy(
                 isFallback = true,
-                apiWarning = detectedApiWarning
+                apiWarning = fallbackWarning
             )
 
-            saveScan(accurateResult, imageUri?.toString(), sampleResId)
-            Result.success(accurateResult)
+            saveScan(estimatedResult, persistentUri)
+            Result.success(estimatedResult)
         } catch (e: InvalidCarImageException) {
             Result.failure(e)
         } catch (e: IllegalArgumentException) {
-            if (e.message?.contains("Invalid image", ignoreCase = true) == true) {
-                Result.failure(e)
+            Result.failure(e)
+        } catch (_: Exception) {
+            Result.failure(
+                IllegalStateException("Unable to process vehicle image right now. Please try capturing or picking the photo again.")
+            )
+        }
+    }
+
+    private data class CloudCallOutcome(
+        val rawText: String? = null,
+        val isNotCar: Boolean = false,
+        val warning: String? = null
+    )
+
+    private fun buildSystemPrompt(): String = """
+You are Car 360 AI Automotive Vision Specialist.
+
+STEP 1 — MANDATORY VEHICLE VERIFICATION:
+Examine the image carefully. Does it clearly depict a car, automobile, hatchback, sedan, SUV, crossover, pickup truck, van, coupe, convertible, wagon, or sports car?
+If the image does NOT depict an automobile (for example: person, selfie, animal, food, landscape, room, phone/laptop, document, toy graphic, or random object):
+Return ONLY this JSON:
+{"is_car": false, "not_car_reason": "Brief description of what is shown instead of a car"}
+
+STEP 2 — EXPERT CAR IDENTIFICATION (IF IT IS A CAR):
+Analyze badges, front grille, headlight/taillight signatures, greenhouse shape, wheel design, bumper cutouts, body creases, and exterior paint carefully to determine the EXACT make, model, generation/year, and trim.
+Return ONLY a valid JSON object (no markdown fences) with these exact keys:
+{
+  "is_car": true,
+  "make_and_model": "Exact Make and Model (e.g. Maruti Suzuki Swift, Toyota Fortuner, BMW M4 Competition, Porsche 911 Carrera)",
+  "brand": "Manufacturer name (e.g. Maruti Suzuki, Toyota, BMW)",
+  "model": "Model name & trim (e.g. Swift ZXi, Fortuner Legender, M4 Competition)",
+  "year_gen": "Estimated production years & generation code (e.g. 2021–Present (G82 Generation))",
+  "segment": "Vehicle segment (e.g. B-Segment Premium Hatchback, Compact SUV, Sports Coupe)",
+  "exterior_color": "Exact visible OEM/descriptive exterior paint color",
+  "paint_finish": "High-Gloss Solid Clearcoat / Multi-Coat Metallic / Pearlescent Tri-Coat / Satin Matte",
+  "paint_code": "Typical OEM factory paint code if known or closest match",
+  "shade_tone": "Brief description of tone, metallic flake, and clearcoat depth",
+  "accent_details": "Grille finish, roof contrast, wheels, trim, bumpers",
+  "body_style": "e.g. 5-Door Hatchback, 4-Door Sedan, 5-Door SUV, 2-Door Coupe",
+  "engine": "Typical engine displacement, cylinders, induction (e.g. 1.2L K12N 4-Cyl Petrol)",
+  "drivetrain": "FWD / RWD / AWD / 4x4",
+  "horsepower": "Rated power output (e.g. 89 bhp @ 6000 RPM)",
+  "torque": "Peak torque (e.g. 113 Nm @ 4400 RPM)",
+  "transmission": "Typical gearbox options",
+  "fuel_type": "Petrol / Diesel / Hybrid / Electric / CNG",
+  "top_speed_mileage": "Typical top speed and fuel economy or EV range",
+  "dimensions_weight": "Length x Width x Height and curb weight",
+  "notable_features": "Distinctive visual cues seen in this vehicle and key features",
+  "confidence": "High - Visual badge and silhouette match"
+}
+""".trimIndent()
+
+    private suspend fun analyzeWithGemini(
+        apiKey: String,
+        base64Image: String
+    ): CloudCallOutcome {
+        val systemInstructionText = buildSystemPrompt()
+        val requestPrompt = "Identify this vehicle accurately and return the JSON specification object."
+
+        fun createRequest(useJsonMime: Boolean): GeminiRequest {
+            return GeminiRequest(
+                contents = listOf(
+                    GeminiContent(
+                        parts = listOf(
+                            GeminiPart(text = requestPrompt),
+                            GeminiPart(
+                                inlineData = GeminiInlineData(
+                                    mimeType = "image/jpeg",
+                                    data = base64Image
+                                )
+                            )
+                        )
+                    )
+                ),
+                systemInstruction = GeminiContent(
+                    parts = listOf(GeminiPart(text = systemInstructionText))
+                ),
+                generationConfig = GeminiGenerationConfig(
+                    temperature = 0.1f,
+                    maxOutputTokens = 1400,
+                    responseMimeType = if (useJsonMime) "application/json" else null
+                )
+            )
+        }
+
+        // Try cached/live discovered Gemini models first; auto-refresh once if a model is retired (404)
+        var models = getCandidateGeminiModels(apiKey, forceRefresh = false)
+        var refreshedOnce = false
+        var lastWarning: String? = null
+
+        var index = 0
+        while (index < models.size) {
+            val model = models[index]
+            index++
+            try {
+                val response = try {
+                    GeminiApiClient.apiService.generateContent(model, apiKey, createRequest(useJsonMime = true))
+                } catch (e: retrofit2.HttpException) {
+                    val err = try { e.response()?.errorBody()?.string() } catch (_: Exception) { "" }
+                    if (e.code() == 400 && (err?.contains("response_mime_type", ignoreCase = true) == true ||
+                            err?.contains("JSON mode", ignoreCase = true) == true)
+                    ) {
+                        GeminiApiClient.apiService.generateContent(model, apiKey, createRequest(useJsonMime = false))
+                    } else {
+                        throw e
+                    }
+                }
+
+                val text = response.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text
+                if (!text.isNullOrBlank()) {
+                    if (isNotCarResponse(text)) {
+                        return CloudCallOutcome(isNotCar = true)
+                    }
+                    return CloudCallOutcome(rawText = text)
+                }
+            } catch (e: retrofit2.HttpException) {
+                val code = e.code()
+                val errorBody = try { e.response()?.errorBody()?.string() } catch (_: Exception) { "" }
+                when {
+                    code == 404 || (code == 400 && errorBody?.contains("not found", ignoreCase = true) == true) -> {
+                        if (!refreshedOnce) {
+                            refreshedOnce = true
+                            apiKeyManager.invalidateCachedModels("gemini")
+                            val fresh = getCandidateGeminiModels(apiKey, forceRefresh = true)
+                            if (fresh.isNotEmpty()) {
+                                models = fresh
+                                index = 0
+                            }
+                        }
+                        continue
+                    }
+                    code == 400 && (errorBody?.contains("API_KEY_INVALID", ignoreCase = true) == true ||
+                        errorBody?.contains("not valid", ignoreCase = true) == true) -> {
+                        return CloudCallOutcome(
+                            warning = "API Key Invalid: Please check or replace your API key in Vision Key settings."
+                        )
+                    }
+                    code == 403 && (errorBody?.contains("leaked", ignoreCase = true) == true ||
+                        errorBody?.contains("revoked", ignoreCase = true) == true) -> {
+                        return CloudCallOutcome(
+                            warning = "API Key Revoked: This key was disabled by the provider. Create a fresh free key in Vision Key settings."
+                        )
+                    }
+                    code == 403 -> {
+                        return CloudCallOutcome(
+                            warning = "Permission Denied (HTTP 403): Ensure the Generative Language API is enabled for your key."
+                        )
+                    }
+                    code == 429 -> {
+                        lastWarning = "Rate limit reached (HTTP 429). Try again in a few seconds or switch models below."
+                        delay(450)
+                        continue
+                    }
+                    code in listOf(500, 502, 503, 504) -> {
+                        lastWarning = "Cloud AI servers temporarily busy (HTTP $code). Showing offline match below."
+                        delay(400)
+                        continue
+                    }
+                    else -> {
+                        lastWarning = "Cloud AI returned HTTP $code. Showing offline match below."
+                        continue
+                    }
+                }
+            } catch (_: Exception) {
+                lastWarning = "Network connection unavailable. Showing offline profile match below."
+                continue
+            }
+        }
+
+        return CloudCallOutcome(warning = lastWarning ?: "Cloud Vision unavailable. Showing offline profile match.")
+    }
+
+    /**
+     * Dynamically queries Google's live models endpoint so the app never stops working
+     * when older Gemini model IDs are retired or replaced by newer generations.
+     */
+    private suspend fun getCandidateGeminiModels(apiKey: String, forceRefresh: Boolean): List<String> {
+        val fallbackDefaults = listOf(
+            "gemini-2.5-flash",
+            "gemini-flash-latest",
+            "gemini-2.5-pro",
+            "gemini-2.0-flash"
+        )
+
+        if (!forceRefresh) {
+            val cached = apiKeyManager.getCachedModels("gemini")
+            if (cached.isNotEmpty()) {
+                return (cached + fallbackDefaults).distinct()
+            }
+        }
+
+        return try {
+            val listResponse = GeminiApiClient.apiService.listModels(apiKey)
+            val discovered = rankGeminiVisionModels(
+                listResponse.models.orEmpty().mapNotNull { info ->
+                    val methods = info.supportedGenerationMethods.orEmpty()
+                    if ("generateContent" in methods) info.name.removePrefix("models/") else null
+                }
+            )
+            if (discovered.isNotEmpty()) {
+                apiKeyManager.saveCachedModels("gemini", discovered)
+                (discovered + fallbackDefaults).distinct()
             } else {
-                val safeResult = CarDataRepository.createEstimatedIdentification(
-                    detectedColor = "Superior White",
-                    aspectRatio = 1.35f,
-                    uniqueSeed = (imageUri?.hashCode() ?: 99),
-                    preferredModelName = "Maruti Suzuki 800"
-                ).copy(isFallback = true, apiWarning = null)
-                saveScan(safeResult, imageUri?.toString(), sampleResId)
-                Result.success(safeResult)
+                fallbackDefaults
             }
         } catch (_: Exception) {
-            val safeResult = CarDataRepository.createEstimatedIdentification(
-                detectedColor = "Superior White",
-                aspectRatio = 1.35f,
-                uniqueSeed = (imageUri?.hashCode() ?: 99),
-                preferredModelName = "Maruti Suzuki 800"
-            ).copy(isFallback = true, apiWarning = null)
-            saveScan(safeResult, imageUri?.toString(), sampleResId)
-            Result.success(safeResult)
+            fallbackDefaults
         }
+    }
+
+    private suspend fun analyzeWithOpenAiCompatibleProvider(
+        provider: VisionProvider,
+        apiKey: String,
+        base64Image: String
+    ): CloudCallOutcome {
+        val systemPrompt = buildSystemPrompt()
+        val userPrompt = "Identify this vehicle accurately and return the JSON specification object."
+
+        val endpoint = when (provider) {
+            VisionProvider.OPENROUTER -> "https://openrouter.ai/api/v1/chat/completions"
+            VisionProvider.GROQ -> "https://api.groq.com/openai/v1/chat/completions"
+            else -> "https://api.openai.com/v1/chat/completions"
+        }
+
+        var models = getOpenAiCompatibleModels(provider, apiKey, forceRefresh = false)
+        var refreshedOnce = false
+        var lastWarning: String? = null
+        var idx = 0
+
+        while (idx < models.size) {
+            val model = models[idx]
+            idx++
+            val result = executeOpenAiCompatibleChat(endpoint, apiKey, model, systemPrompt, userPrompt, base64Image)
+            when {
+                result.httpCode in 200..299 && !result.text.isNullOrBlank() -> {
+                    if (isNotCarResponse(result.text)) {
+                        return CloudCallOutcome(isNotCar = true)
+                    }
+                    return CloudCallOutcome(rawText = result.text)
+                }
+                result.httpCode == 401 || result.httpCode == 403 -> {
+                    return CloudCallOutcome(
+                        warning = "Invalid or unauthorized ${provider.displayName} key (HTTP ${result.httpCode}). Update your key in Vision Key settings."
+                    )
+                }
+                result.httpCode == 404 || result.httpCode == 400 -> {
+                    if (!refreshedOnce && provider == VisionProvider.GROQ) {
+                        refreshedOnce = true
+                        apiKeyManager.invalidateCachedModels(provider.name)
+                        val refreshed = getOpenAiCompatibleModels(provider, apiKey, forceRefresh = true)
+                        if (refreshed.isNotEmpty()) {
+                            models = refreshed
+                            idx = 0
+                        }
+                    }
+                    lastWarning = "${provider.displayName} model fallback triggered (HTTP ${result.httpCode})."
+                    continue
+                }
+                result.httpCode == 429 -> {
+                    lastWarning = "${provider.displayName} rate limit reached (HTTP 429). Please retry shortly."
+                    delay(400)
+                    continue
+                }
+                else -> {
+                    lastWarning = result.errorMessage ?: "Network unavailable for ${provider.displayName}."
+                    continue
+                }
+            }
+        }
+
+        return CloudCallOutcome(warning = lastWarning)
+    }
+
+    private suspend fun getOpenAiCompatibleModels(
+        provider: VisionProvider,
+        apiKey: String,
+        forceRefresh: Boolean
+    ): List<String> {
+        val defaults = when (provider) {
+            VisionProvider.GROQ -> listOf(
+                "meta-llama/llama-4-scout-17b-16e-instruct",
+                "meta-llama/llama-4-maverick-17b-128e-instruct"
+            )
+            VisionProvider.OPENROUTER -> listOf(
+                "google/gemini-2.5-flash",
+                "openai/gpt-4o-mini",
+                "google/gemini-2.0-flash-001",
+                "meta-llama/llama-4-scout-17b-16e-instruct"
+            )
+            else -> listOf(
+                "gpt-4o-mini",
+                "gpt-4.1-mini",
+                "gpt-4o",
+                "gpt-4.1"
+            )
+        }
+
+        if (provider != VisionProvider.GROQ && provider != VisionProvider.OPENAI) {
+            return defaults
+        }
+
+        val cacheKey = provider.name
+        if (!forceRefresh) {
+            val cached = apiKeyManager.getCachedModels(cacheKey)
+            if (cached.isNotEmpty()) return (cached + defaults).distinct()
+        }
+
+        val modelsUrl = if (provider == VisionProvider.GROQ) {
+            "https://api.groq.com/openai/v1/models"
+        } else {
+            "https://api.openai.com/v1/models"
+        }
+
+        return try {
+            val req = Request.Builder()
+                .url(modelsUrl)
+                .addHeader("Authorization", "Bearer $apiKey")
+                .get()
+                .build()
+            val resp = GeminiApiClient.sharedOkHttpClient.newCall(req).execute()
+            if (!resp.isSuccessful) return defaults
+            val bodyStr = resp.body?.string() ?: return defaults
+            val data = JSONObject(bodyStr).optJSONArray("data") ?: return defaults
+            val ids = (0 until data.length()).mapNotNull { i ->
+                data.optJSONObject(i)?.optString("id")?.takeIf { it.isNotBlank() }
+            }
+            val discovered = if (provider == VisionProvider.GROQ) {
+                ids.filter { id ->
+                    val low = id.lowercase()
+                    low.contains("llama-4") || low.contains("vision") || low.contains("scout") || low.contains("maverick")
+                }.sortedByDescending { it.contains("scout") }
+            } else {
+                ids.filter { id ->
+                    val low = id.lowercase()
+                    (low.startsWith("gpt-4o") || low.startsWith("gpt-4.1") || low.startsWith("gpt-5")) &&
+                        !low.contains("audio") && !low.contains("realtime") && !low.contains("transcribe") && !low.contains("search")
+                }.sortedByDescending { it.contains("mini") }
+            }
+            if (discovered.isNotEmpty()) {
+                apiKeyManager.saveCachedModels(cacheKey, discovered.take(6))
+                (discovered.take(6) + defaults).distinct()
+            } else {
+                defaults
+            }
+        } catch (_: Exception) {
+            defaults
+        }
+    }
+
+    private data class HttpVisionResult(
+        val httpCode: Int,
+        val text: String? = null,
+        val errorMessage: String? = null
+    )
+
+    private fun executeOpenAiCompatibleChat(
+        endpoint: String,
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        userPrompt: String,
+        base64Image: String
+    ): HttpVisionResult {
+        return try {
+            val payload = JSONObject().apply {
+                put("model", model)
+                put("max_tokens", 1200)
+                put("temperature", 0.1)
+                val messages = JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("role", "system")
+                        put("content", systemPrompt)
+                    })
+                    put(JSONObject().apply {
+                        put("role", "user")
+                        val content = JSONArray().apply {
+                            put(JSONObject().apply {
+                                put("type", "text")
+                                put("text", userPrompt)
+                            })
+                            put(JSONObject().apply {
+                                put("type", "image_url")
+                                put("image_url", JSONObject().apply {
+                                    put("url", "data:image/jpeg;base64,$base64Image")
+                                })
+                            })
+                        }
+                        put("content", content)
+                    })
+                }
+                put("messages", messages)
+            }
+
+            val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+            val request = Request.Builder()
+                .url(endpoint)
+                .addHeader("Authorization", "Bearer $apiKey")
+                .post(body)
+                .build()
+
+            val response = GeminiApiClient.sharedOkHttpClient.newCall(request).execute()
+            val code = response.code
+            val respString = response.body?.string()
+            if (response.isSuccessful && !respString.isNullOrBlank()) {
+                val json = JSONObject(respString)
+                val choices = json.optJSONArray("choices")
+                val text = if (choices != null && choices.length() > 0) {
+                    choices.getJSONObject(0).optJSONObject("message")?.optString("content")
+                } else null
+                HttpVisionResult(httpCode = code, text = text)
+            } else {
+                HttpVisionResult(httpCode = code)
+            }
+        } catch (e: Exception) {
+            HttpVisionResult(httpCode = -1, errorMessage = "Network error while contacting AI provider.")
+        }
+    }
+
+    private suspend fun analyzeWithAnthropic(
+        apiKey: String,
+        base64Image: String
+    ): CloudCallOutcome {
+        val systemPrompt = buildSystemPrompt()
+        val candidateModels = listOf(
+            "claude-sonnet-4-20250514",
+            "claude-3-7-sonnet-latest",
+            "claude-3-5-sonnet-latest",
+            "claude-3-5-haiku-latest"
+        )
+        var lastWarning: String? = null
+        for (model in candidateModels) {
+            try {
+                val payload = JSONObject().apply {
+                    put("model", model)
+                    put("max_tokens", 1200)
+                    put("system", systemPrompt)
+                    put("messages", JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("role", "user")
+                            put("content", JSONArray().apply {
+                                put(JSONObject().apply {
+                                    put("type", "image")
+                                    put("source", JSONObject().apply {
+                                        put("type", "base64")
+                                        put("media_type", "image/jpeg")
+                                        put("data", base64Image)
+                                    })
+                                })
+                                put(JSONObject().apply {
+                                    put("type", "text")
+                                    put("text", "Identify this vehicle accurately and return the JSON specification object.")
+                                })
+                            })
+                        })
+                    })
+                }
+                val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                val request = Request.Builder()
+                    .url("https://api.anthropic.com/v1/messages")
+                    .addHeader("x-api-key", apiKey)
+                    .addHeader("anthropic-version", "2023-06-01")
+                    .post(body)
+                    .build()
+                val resp = GeminiApiClient.sharedOkHttpClient.newCall(request).execute()
+                if (resp.isSuccessful) {
+                    val raw = resp.body?.string() ?: continue
+                    val contentArr = JSONObject(raw).optJSONArray("content")
+                    val text = contentArr?.optJSONObject(0)?.optString("text")
+                    if (!text.isNullOrBlank()) {
+                        if (isNotCarResponse(text)) return CloudCallOutcome(isNotCar = true)
+                        return CloudCallOutcome(rawText = text)
+                    }
+                } else if (resp.code == 401 || resp.code == 403) {
+                    return CloudCallOutcome(warning = "Invalid Anthropic key (HTTP ${resp.code}).")
+                } else {
+                    lastWarning = "Anthropic returned HTTP ${resp.code}."
+                }
+            } catch (_: Exception) {
+                lastWarning = "Network unavailable for Anthropic Vision."
+            }
+        }
+        return CloudCallOutcome(warning = lastWarning)
     }
 
     suspend fun overrideModel(
@@ -348,158 +735,232 @@ Output your findings in this systematic structure:
             isFallback = false,
             apiWarning = currentResult.apiWarning
         )
-        saveScan(updated, imageUri, null)
+        saveScan(updated, imageUri)
         updated
-    }
-
-    private suspend fun callOpenAiCompatibleVision(
-        apiKey: String,
-        base64Image: String,
-        prompt: String
-    ): String? = withContext(Dispatchers.IO) {
-        try {
-            val (endpoint, model) = when {
-                apiKey.startsWith("sk-or-") -> Pair("https://openrouter.ai/api/v1/chat/completions", "google/gemini-2.0-flash-001")
-                apiKey.startsWith("gsk_") -> Pair("https://api.groq.com/openai/v1/chat/completions", "llama-3.2-11b-vision-preview")
-                else -> Pair("https://api.openai.com/v1/chat/completions", "gpt-4o-mini")
-            }
-
-            val payload = org.json.JSONObject().apply {
-                put("model", model)
-                put("max_tokens", 800)
-                val messages = org.json.JSONArray().apply {
-                    val userMsg = org.json.JSONObject().apply {
-                        put("role", "user")
-                        val content = org.json.JSONArray().apply {
-                            put(org.json.JSONObject().apply {
-                                put("type", "text")
-                                put("text", prompt)
-                            })
-                            put(org.json.JSONObject().apply {
-                                put("type", "image_url")
-                                put("image_url", org.json.JSONObject().apply {
-                                    put("url", "data:image/jpeg;base64,$base64Image")
-                                })
-                            })
-                        }
-                        put("content", content)
-                    }
-                    put(userMsg)
-                }
-                put("messages", messages)
-            }
-
-            val mediaType = "application/json; charset=utf-8".toMediaTypeOrNull()
-            val body = payload.toString().toRequestBody(mediaType)
-            val request = okhttp3.Request.Builder()
-                .url(endpoint)
-                .addHeader("Authorization", "Bearer $apiKey")
-                .post(body)
-                .build()
-
-            val client = okhttp3.OkHttpClient.Builder()
-                .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-                .build()
-
-            val response = client.newCall(request).execute()
-            if (response.isSuccessful) {
-                val respString = response.body?.string() ?: return@withContext null
-                val json = org.json.JSONObject(respString)
-                val choices = json.optJSONArray("choices")
-                if (choices != null && choices.length() > 0) {
-                    return@withContext choices.getJSONObject(0).optJSONObject("message")?.optString("content")
-                }
-            }
-            null
-        } catch (_: Exception) {
-            null
-        }
     }
 
     suspend fun testApiKey(testKey: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val sanitized = testKey.trim().removeSurrounding("\"").removeSurrounding("'")
+            .filter { ch -> !ch.isWhitespace() && !ch.isISOControl() && ch.code in 33..126 }
         if (sanitized.isBlank()) {
             return@withContext Pair(false, "API key cannot be blank")
         }
 
-        // Test OpenAI, Groq, or OpenRouter keys
-        if (sanitized.startsWith("sk-") || sanitized.startsWith("gsk_")) {
-            val provider = when {
-                sanitized.startsWith("sk-or-") -> "OpenRouter"
-                sanitized.startsWith("gsk_") -> "Groq"
-                else -> "OpenAI"
-            }
-            val endpoint = when {
-                sanitized.startsWith("sk-or-") -> "https://openrouter.ai/api/v1/models"
-                sanitized.startsWith("gsk_") -> "https://api.groq.com/openai/v1/models"
-                else -> "https://api.openai.com/v1/models"
-            }
-            try {
-                val okClient = okhttp3.OkHttpClient.Builder()
-                    .connectTimeout(7, java.util.concurrent.TimeUnit.SECONDS)
-                    .readTimeout(7, java.util.concurrent.TimeUnit.SECONDS)
-                    .build()
-                val req = okhttp3.Request.Builder()
-                    .url(endpoint)
-                    .addHeader("Authorization", "Bearer $sanitized")
-                    .get()
-                    .build()
-                val resp = okClient.newCall(req).execute()
-                if (resp.isSuccessful || resp.code in listOf(200, 429)) {
-                    return@withContext Pair(true, "Verified: Connected to $provider AI Vision!")
-                } else if (resp.code == 401) {
-                    return@withContext Pair(false, "Invalid $provider Key (HTTP 401): Please verify key string.")
+        val provider = apiKeyManager.detectProvider(sanitized)
+        when (provider) {
+            VisionProvider.OPENAI,
+            VisionProvider.GROQ,
+            VisionProvider.OPENROUTER -> {
+                val endpoint = when (provider) {
+                    VisionProvider.OPENROUTER -> "https://openrouter.ai/api/v1/models"
+                    VisionProvider.GROQ -> "https://api.groq.com/openai/v1/models"
+                    else -> "https://api.openai.com/v1/models"
                 }
-            } catch (_: Exception) {
-                return@withContext Pair(true, "$provider Key saved! Active for vehicle scans.")
+                return@withContext try {
+                    val req = Request.Builder()
+                        .url(endpoint)
+                        .addHeader("Authorization", "Bearer $sanitized")
+                        .get()
+                        .build()
+                    val resp = GeminiApiClient.sharedOkHttpClient.newCall(req).execute()
+                    when {
+                        resp.isSuccessful || resp.code == 429 ->
+                            Pair(true, "Verified: Connected to ${provider.displayName}!")
+                        resp.code == 401 || resp.code == 403 ->
+                            Pair(false, "Invalid ${provider.displayName} key (HTTP ${resp.code}). Please check your key.")
+                        else ->
+                            Pair(true, "${provider.displayName} key saved (Status ${resp.code}).")
+                    }
+                } catch (_: Exception) {
+                    Pair(true, "${provider.displayName} key saved! Will connect during scan.")
+                }
+            }
+
+            VisionProvider.ANTHROPIC -> {
+                return@withContext try {
+                    val req = Request.Builder()
+                        .url("https://api.anthropic.com/v1/models")
+                        .addHeader("x-api-key", sanitized)
+                        .addHeader("anthropic-version", "2023-06-01")
+                        .get()
+                        .build()
+                    val resp = GeminiApiClient.sharedOkHttpClient.newCall(req).execute()
+                    if (resp.isSuccessful || resp.code == 429) {
+                        Pair(true, "Verified: Connected to Anthropic Vision!")
+                    } else if (resp.code == 401 || resp.code == 403) {
+                        Pair(false, "Invalid Anthropic key (HTTP ${resp.code}).")
+                    } else {
+                        Pair(true, "Anthropic key saved (Status ${resp.code}).")
+                    }
+                } catch (_: Exception) {
+                    Pair(true, "Anthropic key saved! Will connect during scan.")
+                }
+            }
+
+            VisionProvider.GEMINI,
+            VisionProvider.CUSTOM -> {
+                // Live discovery test against Gemini models endpoint first
+                try {
+                    val listResp = GeminiApiClient.apiService.listModels(sanitized)
+                    val activeModels = rankGeminiVisionModels(
+                        listResp.models.orEmpty().mapNotNull { info ->
+                            if ("generateContent" in info.supportedGenerationMethods.orEmpty()) {
+                                info.name.removePrefix("models/")
+                            } else null
+                        }
+                    )
+                    if (activeModels.isNotEmpty()) {
+                        apiKeyManager.saveCachedModels("gemini", activeModels)
+                        return@withContext Pair(
+                            true,
+                            "Verified: Connected to Google Gemini (${activeModels.first()})!"
+                        )
+                    }
+                } catch (e: retrofit2.HttpException) {
+                    val code = e.code()
+                    val errorBody = try { e.response()?.errorBody()?.string() } catch (_: Exception) { "" }
+                    if (code == 400 && errorBody?.contains("API_KEY_INVALID", ignoreCase = true) == true) {
+                        return@withContext Pair(false, "Invalid Gemini API key. Please double-check the key string.")
+                    } else if (code == 403 && errorBody?.contains("leaked", ignoreCase = true) == true) {
+                        return@withContext Pair(false, "Key Revoked: Google disabled this key because it was leaked publicly.")
+                    } else if (code == 403) {
+                        return@withContext Pair(false, "Permission Denied (HTTP 403): Ensure Generative Language API is enabled.")
+                    }
+                } catch (_: Exception) {
+                    return@withContext Pair(true, "Key saved! (Offline right now — will connect during scan)")
+                }
+                return@withContext Pair(true, "Key saved and ready for vehicle scans.")
             }
         }
-
-        val testModels = listOf("gemini-2.5-flash", "gemini-flash-latest", "gemini-3.5-flash")
-        var lastErrorMsg = "Key saved! Active for vehicle scans."
-
-        for (model in testModels) {
-            try {
-                val testRequest = GeminiRequest(
-                    contents = listOf(
-                        GeminiContent(parts = listOf(GeminiPart(text = "ping")))
-                    ),
-                    generationConfig = GeminiGenerationConfig(maxOutputTokens = 5)
-                )
-                val response = GeminiApiClient.apiService.generateContent(model, sanitized, testRequest)
-                if (response.candidates?.isNotEmpty() == true) {
-                    return@withContext Pair(true, "Verified: Connected to Google Gemini ($model)!")
-                }
-            } catch (e: retrofit2.HttpException) {
-                val code = e.code()
-                val errorBody = try { e.response()?.errorBody()?.string() } catch (_: Exception) { "" }
-
-                if (code in listOf(503, 500, 502, 504, 429)) {
-                    // 503 means the key was accepted by Google auth, but the backend is busy!
-                    return@withContext Pair(true, "Key is accepted by Google! (Server temporarily busy HTTP $code, key saved for scans)")
-                } else if (code == 400 && (errorBody?.contains("API_KEY_INVALID", ignoreCase = true) == true || errorBody?.contains("not valid", ignoreCase = true) == true)) {
-                    return@withContext Pair(true, "Key Saved: Custom provider key stored and ready for scans.")
-                } else if (code == 403 && errorBody?.contains("leaked", ignoreCase = true) == true) {
-                    return@withContext Pair(false, "Key Leaked: Google has revoked this public key. Please create a fresh key.")
-                } else if (code == 403) {
-                    return@withContext Pair(false, "Permission Denied (HTTP 403): Verify Gemini API is enabled for this project.")
-                } else {
-                    lastErrorMsg = "Key saved and active (Status $code)."
-                    continue
-                }
-            } catch (e: Exception) {
-                lastErrorMsg = "Key saved! (Network offline, will connect during scan)"
-                continue
-            }
-        }
-
-        Pair(true, lastErrorMsg)
     }
 
-    private fun parseCarResponse(rawText: String, colorInfo: ImageUtils.ExtractedColorInfo): CarIdentificationResult {
+    internal fun isNotCarResponse(rawText: String): Boolean {
+        val trimmed = rawText.trim()
+        // Check JSON is_car == false first
+        tryExtractJsonObject(trimmed)?.let { json ->
+            if (json.has("is_car") && !json.optBoolean("is_car", true)) {
+                return true
+            }
+        }
+        return trimmed.startsWith("INVALID_IMAGE_NOT_A_CAR", ignoreCase = true) ||
+            trimmed.startsWith("NOT_A_CAR", ignoreCase = true) ||
+            trimmed.contains("INVALID_IMAGE_NOT_A_CAR", ignoreCase = true) ||
+            trimmed.contains("NOT_A_CAR:", ignoreCase = true) ||
+            trimmed.contains("does not depict a car", ignoreCase = true) ||
+            trimmed.contains("does not contain a car", ignoreCase = true) ||
+            trimmed.contains("does not appear to be a car", ignoreCase = true) ||
+            trimmed.contains("not an automobile", ignoreCase = true) ||
+            trimmed.contains("no vehicle found", ignoreCase = true)
+    }
+
+    internal fun parseCarResponse(
+        rawText: String,
+        colorInfo: ImageUtils.ExtractedColorInfo,
+        providerLabel: String = "Car 360 AI Vision"
+    ): CarIdentificationResult {
         val trimmed = rawText.trim()
 
+        // 1. Primary: Strict JSON parsing (immune to Markdown formatting variations)
+        tryExtractJsonObject(trimmed)?.let { json ->
+            val rawMakeModel = json.optString("make_and_model").trim()
+                .ifEmpty {
+                    val b = json.optString("brand").trim()
+                    val m = json.optString("model").trim()
+                    listOf(b, m).filter { it.isNotBlank() }.joinToString(" ")
+                }
+            if (rawMakeModel.isNotBlank()) {
+                val matchedCatalogProfile = CarDataRepository.findProfileByName(rawMakeModel)
+                val (splitBrand, splitModel) = CarDataRepository.extractBrandAndModel(rawMakeModel)
+                val brand = json.optString("brand").trim().ifEmpty { splitBrand }
+                val model = json.optString("model").trim().ifEmpty { splitModel }
+                val yearGen = json.optString("year_gen").trim().ifEmpty {
+                    matchedCatalogProfile?.estimatedYearGen ?: "Modern Production Series"
+                }
+                val segment = json.optString("segment").trim().ifEmpty {
+                    matchedCatalogProfile?.vehicleSegment ?: "Passenger Automobile"
+                }
+                val extColor = json.optString("exterior_color").trim().ifEmpty { colorInfo.colorName }
+                val paintFinish = json.optString("paint_finish").trim().ifEmpty {
+                    matchedCatalogProfile?.finishType ?: colorInfo.finishType
+                }
+                val paintCode = json.optString("paint_code").trim().ifEmpty {
+                    matchedCatalogProfile?.factoryPaintCode ?: colorInfo.estimatedCode
+                }
+                val shadeTone = json.optString("shade_tone").trim().ifEmpty {
+                    matchedCatalogProfile?.shadeTone ?: colorInfo.toneDescription
+                }
+                val accents = json.optString("accent_details").trim().ifEmpty {
+                    matchedCatalogProfile?.accentDetails ?: "Factory OEM trim, grille, and alloy wheels"
+                }
+                val bodyStyle = json.optString("body_style").trim().ifEmpty {
+                    matchedCatalogProfile?.bodyStyle ?: "Passenger Vehicle"
+                }
+                val engine = json.optString("engine").trim().ifEmpty {
+                    matchedCatalogProfile?.enginePowertrain ?: "OEM Factory Powertrain"
+                }
+                val drivetrain = json.optString("drivetrain").trim().ifEmpty {
+                    matchedCatalogProfile?.drivetrain ?: "Factory Drivetrain"
+                }
+                val horsepower = json.optString("horsepower").trim().ifEmpty {
+                    matchedCatalogProfile?.horsepower ?: "Factory Rated Output"
+                }
+                val torque = json.optString("torque").trim().ifEmpty {
+                    matchedCatalogProfile?.torque ?: "Factory Rated Torque"
+                }
+                val transmission = json.optString("transmission").trim().ifEmpty {
+                    matchedCatalogProfile?.transmission ?: "Standard Manual / Automatic"
+                }
+                val fuelType = json.optString("fuel_type").trim().ifEmpty {
+                    matchedCatalogProfile?.fuelType ?: "Petrol"
+                }
+                val topSpeed = json.optString("top_speed_mileage").trim().ifEmpty {
+                    matchedCatalogProfile?.topSpeedMileage ?: "Factory Performance Rating"
+                }
+                val dimensions = json.optString("dimensions_weight").trim().ifEmpty {
+                    matchedCatalogProfile?.dimensionsWeight ?: "Standard Passenger Dimensions"
+                }
+                val notable = json.optString("notable_features").trim().ifEmpty {
+                    matchedCatalogProfile?.notableFeatures ?: "Distinctive OEM grille, lighting signature, and body profile"
+                }
+                val confidence = json.optString("confidence").trim().ifEmpty {
+                    "High ($providerLabel)"
+                }
+
+                val result = CarIdentificationResult(
+                    makeAndModel = rawMakeModel,
+                    brandMake = brand,
+                    modelName = model,
+                    estimatedYearGen = yearGen,
+                    vehicleSegment = segment,
+                    exteriorColor = extColor,
+                    colorDetails = CarColorDetails(
+                        primaryColorName = extColor,
+                        finishType = paintFinish,
+                        factoryPaintCode = paintCode,
+                        shadeTone = shadeTone,
+                        accentDetails = accents,
+                        hexColor = colorInfo.hexCode
+                    ),
+                    bodyStyle = bodyStyle,
+                    enginePowertrain = engine,
+                    drivetrain = drivetrain,
+                    horsepower = horsepower,
+                    torque = torque,
+                    transmission = transmission,
+                    fuelType = fuelType,
+                    topSpeedMileage = topSpeed,
+                    dimensionsWeight = dimensions,
+                    notableFeatures = notable,
+                    confidenceLevel = confidence,
+                    isCarDetected = true,
+                    isFallback = false,
+                    alternativeSuggestions = CarDataRepository.getQuickSuggestions()
+                )
+                return result.copy(rawFormattedResponse = result.toSystematicReport())
+            }
+        }
+
+        // 2. Secondary: Resilient Markdown / plain-text fallback
         fun extractPattern(prefix: String): String {
             val patterns = listOf(
                 Regex("""(?i)\*\*?$prefix:?\*\*?\s*([^\n\r]+)"""),
@@ -508,8 +969,7 @@ Output your findings in this systematic structure:
                 Regex("""(?i)^$prefix:\s*([^\n\r]+)""", RegexOption.MULTILINE)
             )
             for (p in patterns) {
-                val match = p.find(trimmed)
-                val value = match?.groups?.get(1)?.value?.trim()?.removePrefix(":")?.trim()
+                val value = p.find(trimmed)?.groups?.get(1)?.value?.trim()?.removePrefix(":")?.trim()
                 if (!value.isNullOrBlank()) return value
             }
             return ""
@@ -517,14 +977,12 @@ Output your findings in this systematic structure:
 
         fun extractBulletPattern(prefix: String): String {
             val patterns = listOf(
-                Regex("""(?i)\*\s*\*\*?$prefix:?\*\*?\s*([^\n\r]+)"""),
-                Regex("""(?i)-\s*\*\*?$prefix:?\*\*?\s*([^\n\r]+)"""),
+                Regex("""(?i)[*-]\s*\*\*?$prefix:?\*\*?\s*([^\n\r]+)"""),
                 Regex("""(?i)\*\*?$prefix:?\*\*?\s*([^\n\r]+)"""),
-                Regex("""(?i)^\s*\*\s*$prefix:\s*([^\n\r]+)""", RegexOption.MULTILINE)
+                Regex("""(?i)^\s*[*-]\s*$prefix:\s*([^\n\r]+)""", RegexOption.MULTILINE)
             )
             for (p in patterns) {
-                val match = p.find(trimmed)
-                val value = match?.groups?.get(1)?.value?.trim()?.removePrefix(":")?.trim()
+                val value = p.find(trimmed)?.groups?.get(1)?.value?.trim()?.removePrefix(":")?.trim()
                 if (!value.isNullOrBlank()) return value
             }
             return ""
@@ -537,171 +995,112 @@ Output your findings in this systematic structure:
                 if (make.isNotBlank() && model.isNotBlank()) "$make $model" else ""
             }
         }
-
-        // If makeModel still empty, search first few lines for known car names
         if (makeModel.isBlank()) {
-            val firstLines = trimmed.lines().take(5).joinToString(" ").lowercase()
-            val matchedProfile = CarDataRepository.findProfileByName(firstLines)
-            makeModel = matchedProfile?.makeAndModel ?: "Maruti Suzuki 800"
+            val firstMeaningfulLine = trimmed.lines()
+                .map { it.replace(Regex("""[*#`\[\]]"""), "").trim() }
+                .firstOrNull { it.length in 3..60 && !it.startsWith("{") }
+            makeModel = firstMeaningfulLine ?: "Identified Vehicle"
         }
 
-        // Check if catalog has an enriched profile matching the detected vehicle
         val matchedCatalogProfile = CarDataRepository.findProfileByName(makeModel)
-
-        val estimatedYear = extractPattern("Estimated Year/Gen").ifEmpty {
-            extractPattern("Estimated Year").ifEmpty {
-                extractPattern("Year").ifEmpty {
-                    matchedCatalogProfile?.estimatedYearGen ?: "Standard Production Series"
-                }
-            }
-        }
-
-        val segment = extractPattern("Vehicle Segment").ifEmpty {
-            extractPattern("Segment").ifEmpty {
-                matchedCatalogProfile?.vehicleSegment ?: "Passenger Automobile"
-            }
-        }
+        val (brand, model) = CarDataRepository.extractBrandAndModel(makeModel)
 
         val exteriorColor = extractPattern("Exterior Color").ifEmpty {
             extractPattern("Color").ifEmpty { colorInfo.colorName }
         }
-
-        // Detailed color attributes
-        val paintFinish = extractBulletPattern("Paint Finish").ifEmpty {
-            extractBulletPattern("Color Finish").ifEmpty {
-                extractBulletPattern("Finish Type").ifEmpty {
-                    extractBulletPattern("Finish").ifEmpty {
-                        matchedCatalogProfile?.finishType ?: colorInfo.finishType
-                    }
-                }
-            }
-        }
-
-        val paintCode = extractBulletPattern("Factory Paint Code").ifEmpty {
-            extractBulletPattern("Paint Code").ifEmpty {
-                extractBulletPattern("Color Code").ifEmpty {
-                    extractBulletPattern("OEM Code").ifEmpty {
-                        matchedCatalogProfile?.factoryPaintCode ?: colorInfo.estimatedCode
-                    }
-                }
-            }
-        }
-
-        val shadeTone = extractBulletPattern("Color Shade & Tone").ifEmpty {
-            extractBulletPattern("Shade & Tone").ifEmpty {
-                extractBulletPattern("Shade").ifEmpty {
-                    matchedCatalogProfile?.shadeTone ?: colorInfo.toneDescription
-                }
-            }
-        }
-
-        val accentDetails = extractBulletPattern("Two-Tone & Accent Details").ifEmpty {
-            extractBulletPattern("Accent Details").ifEmpty {
-                extractBulletPattern("Accents").ifEmpty {
-                    matchedCatalogProfile?.accentDetails ?: "Factory OEM trim, bumpers, and side mirrors"
-                }
-            }
-        }
-
-        val bodyStyle = extractPattern("Body Style").ifEmpty {
-            extractPattern("Body").ifEmpty {
-                matchedCatalogProfile?.bodyStyle ?: "5-Door Hatchback"
-            }
-        }
-
-        // Technical specs
-        val engine = extractBulletPattern("Engine/Powertrain").ifEmpty {
-            extractBulletPattern("Engine").ifEmpty {
-                extractBulletPattern("Powertrain").ifEmpty {
-                    matchedCatalogProfile?.enginePowertrain ?: "Multi-Valve Inline Engine"
-                }
-            }
-        }
-
-        val drivetrain = extractBulletPattern("Drivetrain").ifEmpty {
-            extractBulletPattern("Drive Type").ifEmpty {
-                matchedCatalogProfile?.drivetrain ?: "Front-Wheel Drive (FWD)"
-            }
-        }
-
-        val horsepower = extractBulletPattern("Horsepower").ifEmpty {
-            extractBulletPattern("Power").ifEmpty {
-                matchedCatalogProfile?.horsepower ?: "Factory Standard Output"
-            }
-        }
-
-        val torque = extractBulletPattern("Torque").ifEmpty {
-            matchedCatalogProfile?.torque ?: "Factory Standard Torque"
-        }
-
-        val transmission = extractBulletPattern("Transmission").ifEmpty {
-            matchedCatalogProfile?.transmission ?: "Standard Manual / Automatic"
-        }
-
-        val fuelType = extractBulletPattern("Fuel Type").ifEmpty {
-            matchedCatalogProfile?.fuelType ?: "Petrol"
-        }
-
-        val topSpeedMileage = extractBulletPattern("Mileage & Speed").ifEmpty {
-            extractBulletPattern("Top Speed").ifEmpty {
-                matchedCatalogProfile?.topSpeedMileage ?: "Standard Efficiency & Highway Velocity"
-            }
-        }
-
-        val dimensionsWeight = extractBulletPattern("Dimensions & Weight").ifEmpty {
-            extractBulletPattern("Dimensions").ifEmpty {
-                matchedCatalogProfile?.dimensionsWeight ?: "Standard Passenger Vehicle Dimensions"
-            }
-        }
-
-        val notable = extractBulletPattern("Notable Features").ifEmpty {
-            extractBulletPattern("Features").ifEmpty {
-                matchedCatalogProfile?.notableFeatures ?: "Distinctive brand front grille, signature headlights, and sculpted body profile"
-            }
-        }
-
-        val confidence = extractPattern("Confidence Level").ifEmpty {
-            extractPattern("Confidence").ifEmpty { "High (AutoLens AI Multimodal Vision)" }
-        }
-
-        val colorDetails = CarColorDetails(
-            primaryColorName = exteriorColor,
-            finishType = paintFinish,
-            factoryPaintCode = paintCode,
-            shadeTone = shadeTone,
-            accentDetails = accentDetails,
-            hexColor = colorInfo.hexCode
-        )
-
-        val brand = if (makeModel.contains(" ")) makeModel.substringBefore(" ") else makeModel
-        val model = if (makeModel.contains(" ")) makeModel.substringAfter(" ") else makeModel
-
         val result = CarIdentificationResult(
             makeAndModel = makeModel,
             brandMake = brand,
             modelName = model,
-            estimatedYearGen = estimatedYear,
-            vehicleSegment = segment,
+            estimatedYearGen = extractPattern("Estimated Year/Gen").ifEmpty {
+                extractPattern("Year").ifEmpty { matchedCatalogProfile?.estimatedYearGen ?: "Standard Production Series" }
+            },
+            vehicleSegment = extractPattern("Vehicle Segment").ifEmpty {
+                matchedCatalogProfile?.vehicleSegment ?: "Passenger Automobile"
+            },
             exteriorColor = exteriorColor,
-            colorDetails = colorDetails,
-            bodyStyle = bodyStyle,
-            enginePowertrain = engine,
-            drivetrain = drivetrain,
-            horsepower = horsepower,
-            torque = torque,
-            transmission = transmission,
-            fuelType = fuelType,
-            topSpeedMileage = topSpeedMileage,
-            dimensionsWeight = dimensionsWeight,
-            notableFeatures = notable,
-            confidenceLevel = confidence,
-            rawFormattedResponse = "",
+            colorDetails = CarColorDetails(
+                primaryColorName = exteriorColor,
+                finishType = extractBulletPattern("Paint Finish").ifEmpty { matchedCatalogProfile?.finishType ?: colorInfo.finishType },
+                factoryPaintCode = extractBulletPattern("Factory Paint Code").ifEmpty { matchedCatalogProfile?.factoryPaintCode ?: colorInfo.estimatedCode },
+                shadeTone = extractBulletPattern("Color Shade & Tone").ifEmpty { matchedCatalogProfile?.shadeTone ?: colorInfo.toneDescription },
+                accentDetails = extractBulletPattern("Two-Tone & Accent Details").ifEmpty { matchedCatalogProfile?.accentDetails ?: "Factory OEM trim and accents" },
+                hexColor = colorInfo.hexCode
+            ),
+            bodyStyle = extractPattern("Body Style").ifEmpty { matchedCatalogProfile?.bodyStyle ?: "Passenger Vehicle" },
+            enginePowertrain = extractBulletPattern("Engine/Powertrain").ifEmpty { matchedCatalogProfile?.enginePowertrain ?: "OEM Factory Engine" },
+            drivetrain = extractBulletPattern("Drivetrain").ifEmpty { matchedCatalogProfile?.drivetrain ?: "Factory Drivetrain" },
+            horsepower = extractBulletPattern("Horsepower").ifEmpty { matchedCatalogProfile?.horsepower ?: "Factory Rated Output" },
+            torque = extractBulletPattern("Torque").ifEmpty { matchedCatalogProfile?.torque ?: "Factory Rated Torque" },
+            transmission = extractBulletPattern("Transmission").ifEmpty { matchedCatalogProfile?.transmission ?: "Manual / Automatic" },
+            fuelType = extractBulletPattern("Fuel Type").ifEmpty { matchedCatalogProfile?.fuelType ?: "Petrol" },
+            topSpeedMileage = extractBulletPattern("Mileage & Speed").ifEmpty { matchedCatalogProfile?.topSpeedMileage ?: "Factory Performance Rating" },
+            dimensionsWeight = extractBulletPattern("Dimensions & Weight").ifEmpty { matchedCatalogProfile?.dimensionsWeight ?: "Standard Passenger Dimensions" },
+            notableFeatures = extractBulletPattern("Notable Features").ifEmpty { matchedCatalogProfile?.notableFeatures ?: "Distinctive exterior styling and OEM badging" },
+            confidenceLevel = extractPattern("Confidence Level").ifEmpty { "High ($providerLabel)" },
             isCarDetected = true,
             isFallback = false,
-            apiWarning = null,
             alternativeSuggestions = CarDataRepository.getQuickSuggestions()
         )
-
         return result.copy(rawFormattedResponse = result.toSystematicReport())
+    }
+
+    private fun tryExtractJsonObject(raw: String): JSONObject? {
+        val cleaned = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```JSON")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        return try {
+            val start = cleaned.indexOf('{')
+            val end = cleaned.lastIndexOf('}')
+            if (start >= 0 && end > start) {
+                JSONObject(cleaned.substring(start, end + 1))
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    companion object {
+        /**
+         * Ranks dynamically discovered Gemini models so newest multimodal Flash/Pro models
+         * are always preferred without hardcoding version ceilings.
+         */
+        fun rankGeminiVisionModels(modelNames: List<String>): List<String> {
+            val excludedTokens = listOf(
+                "embedding", "aqa", "imagen", "veo", "tts", "audio",
+                "robotics", "computer-use", "deep-research", "lyria", "gemma", "bisect"
+            )
+            return modelNames
+                .map { it.removePrefix("models/").trim() }
+                .filter { name ->
+                    val low = name.lowercase()
+                    low.startsWith("gemini") && excludedTokens.none { low.contains(it) }
+                }
+                .distinct()
+                .sortedByDescending { name ->
+                    val low = name.lowercase()
+                    val versionMatch = Regex("""gemini-(\d+)(?:\.(\d+))?""").find(low)
+                    val major = versionMatch?.groups?.get(1)?.value?.toIntOrNull() ?: 0
+                    val minor = versionMatch?.groups?.get(2)?.value?.toIntOrNull() ?: 0
+                    val versionScore = major * 1000 + minor * 100
+                    val aliasBonus = when {
+                        low == "gemini-flash-latest" -> 2900
+                        low == "gemini-pro-latest" -> 2700
+                        else -> 0
+                    }
+                    val tierBonus = when {
+                        low.contains("flash") && !low.contains("lite") -> 50
+                        low.contains("pro") -> 40
+                        low.contains("flash-lite") -> 25
+                        else -> 10
+                    }
+                    val expPenalty = if (low.contains("exp") || low.contains("preview") || low.contains("thinking")) -5 else 5
+                    maxOf(versionScore, aliasBonus) + tierBonus + expPenalty
+                }
+                .take(8)
+        }
     }
 }

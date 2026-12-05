@@ -3,6 +3,6 @@
     <item
         android:width="76dp"
         android:height="76dp"
-        android:drawable="@drawable/ic_cars360_logo"
+        android:drawable="@drawable/ic_car360_logo"
         android:gravity="center" />
 </layer-list>

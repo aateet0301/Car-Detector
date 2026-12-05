@@ -12,6 +12,9 @@ interface CarScanDao {
     @Query("SELECT * FROM car_scans ORDER BY timestamp DESC")
     fun getAllScans(): Flow<List<CarScanEntity>>
 
+    @Query("SELECT * FROM car_scans ORDER BY timestamp DESC")
+    suspend fun getAllScansOnce(): List<CarScanEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertScan(scan: CarScanEntity): Long
 

@@ -13,30 +13,26 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import kotlin.math.abs
 
 object ImageUtils {
+
+    private const val GARAGE_IMAGES_DIR = "garage_images"
+    private const val TEMP_MAX_AGE_MS = 12L * 60L * 60L * 1000L // 12 hours
 
     fun createCameraTempUri(context: Context): Uri {
         val baseDir = try {
             val ext = context.externalCacheDir
             if (ext != null && (ext.exists() || ext.mkdirs())) ext
-            else {
-                val pics = context.getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES)
-                if (pics != null && (pics.exists() || pics.mkdirs())) pics
-                else context.cacheDir
-            }
+            else context.cacheDir
         } catch (_: Exception) {
             context.cacheDir
         }
 
         val imageFile = File(baseDir, "camera_capture_${System.currentTimeMillis()}.jpg")
         try {
-            if (imageFile.exists()) {
-                imageFile.delete()
-            }
+            if (imageFile.exists()) imageFile.delete()
             imageFile.createNewFile()
-            imageFile.setReadable(true, false)
-            imageFile.setWritable(true, false)
         } catch (_: Exception) {
             // Safe ignore
         }
@@ -47,15 +43,13 @@ object ImageUtils {
                 "${context.packageName}.fileprovider",
                 imageFile
             )
-        } catch (e: Exception) {
-            // Absolute fallback to internal cache
+        } catch (_: Exception) {
             val fallbackFile = File(context.cacheDir, "camera_capture_fallback.jpg")
             try {
                 if (fallbackFile.exists()) fallbackFile.delete()
                 fallbackFile.createNewFile()
-                fallbackFile.setReadable(true, false)
-                fallbackFile.setWritable(true, false)
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
             FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
@@ -65,32 +59,68 @@ object ImageUtils {
     }
 
     /**
-     * Explicitly grants URI write & read permissions to all camera application packages.
-     * Essential for Samsung Knox, Xiaomi MIUI/HyperOS, and older OEM skins.
+     * Saves a permanent compressed vehicle photo inside app-private filesDir so
+     * OS cache clearing never erases saved Garage thumbnails.
      */
-    fun grantCameraUriPermissions(context: Context, uri: Uri) {
-        try {
-            val cameraIntent = android.content.Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
-            val activities = context.packageManager.queryIntentActivities(
-                cameraIntent,
-                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
-            )
-            for (resolveInfo in activities) {
-                val pkg = resolveInfo.activityInfo.packageName
-                context.grantUriPermission(
-                    pkg,
-                    uri,
-                    android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
+    fun savePersistentGarageImage(context: Context, bitmap: Bitmap): String? {
+        return try {
+            val dir = File(context.filesDir, GARAGE_IMAGES_DIR)
+            if (!dir.exists()) dir.mkdirs()
+            val scaled = scaleDownBitmap(bitmap, 960)
+            val file = File(dir, "car_${System.currentTimeMillis()}.jpg")
+            FileOutputStream(file).use { out ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
             }
-        } catch (_: Exception) {
-            // Safe ignore if package querying is restricted
+            Uri.fromFile(file).toString()
+        } catch (_: Throwable) {
+            null
         }
     }
 
     /**
-     * Decode a Bitmap from a Uri safely without OutOfMemoryError, even on 108MP phone cameras (Redmi Note 13 5G).
+     * Safely deletes a persisted Garage photo only if its canonical path resides inside
+     * the app's private garage_images directory.
      */
+    fun deletePersistentImageIfOwned(context: Context, uriString: String?) {
+        if (uriString.isNullOrBlank()) return
+        try {
+            val uri = Uri.parse(uriString)
+            if (uri.scheme != "file") return
+            val path = uri.path ?: return
+            val target = File(path)
+            val garageDir = File(context.filesDir, GARAGE_IMAGES_DIR)
+            val baseCanonical = garageDir.canonicalPath + File.separator
+            if (target.canonicalPath.startsWith(baseCanonical) && target.exists()) {
+                target.delete()
+            }
+        } catch (_: Throwable) {
+            // Safe ignore
+        }
+    }
+
+    /**
+     * Cleans up stale temporary camera and gallery cache files older than 12 hours.
+     */
+    fun cleanupStaleTempFiles(context: Context) {
+        val now = System.currentTimeMillis()
+        val dirs = listOfNotNull(context.cacheDir, context.externalCacheDir)
+        for (dir in dirs) {
+            try {
+                dir.listFiles()?.forEach { file ->
+                    val name = file.name
+                    if (file.isFile &&
+                        (name.startsWith("camera_capture_") || name.startsWith("gallery_car_selected_")) &&
+                        (now - file.lastModified()) > TEMP_MAX_AGE_MS
+                    ) {
+                        file.delete()
+                    }
+                }
+            } catch (_: Throwable) {
+                // Safe ignore
+            }
+        }
+    }
+
     fun decodeSampledBitmapFromUri(
         context: Context,
         uri: Uri,
@@ -98,29 +128,25 @@ object ImageUtils {
         maxHeight: Int = 1280
     ): Bitmap? {
         return try {
-            // Step 1: Decode bounds with inJustDecodeBounds
             val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             openUriInputStream(context, uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, boundsOptions)
             }
 
-            var origWidth = boundsOptions.outWidth
-            var origHeight = boundsOptions.outHeight
+            val origWidth = boundsOptions.outWidth
+            val origHeight = boundsOptions.outHeight
 
             if (origWidth <= 0 || origHeight <= 0) {
-                // Direct fallback decode
                 return openUriInputStream(context, uri)?.use { stream ->
                     BitmapFactory.decodeStream(stream)
                 }?.let { scaleDownBitmap(it, maxWidth) }
             }
 
-            // Step 2: Compute power-of-two inSampleSize
             var sampleSize = 1
             while ((origWidth / (sampleSize * 2)) >= maxWidth || (origHeight / (sampleSize * 2)) >= maxHeight) {
                 sampleSize *= 2
             }
 
-            // Step 3: Decode with computed sampleSize, handling OOM gracefully
             var decoded: Bitmap? = null
             var currentSampleSize = sampleSize
             for (attempt in 0..2) {
@@ -133,35 +159,45 @@ object ImageUtils {
                         BitmapFactory.decodeStream(stream, null, decodeOptions)
                     }
                     if (decoded != null) break
-                } catch (oom: OutOfMemoryError) {
+                } catch (_: OutOfMemoryError) {
                     currentSampleSize *= 2
                 }
             }
 
             if (decoded == null) return null
 
-            // Step 4: Check EXIF orientation
             val orientation = getExifOrientation(context, uri)
             val orientedBitmap = applyExifOrientation(decoded, orientation)
-
-            // Step 5: Final scale down if still exceeds target
             scaleDownBitmap(orientedBitmap, maxWidth)
-        } catch (t: Throwable) {
-            t.printStackTrace()
+        } catch (_: Throwable) {
             null
         }
     }
 
+    /**
+     * Opens a stream strictly for safe content:// URIs or app-owned file:// paths
+     * inside cacheDir / externalCacheDir / filesDir to prevent arbitrary path traversal.
+     */
     private fun openUriInputStream(context: Context, uri: Uri): InputStream? {
         return try {
-            if (uri.scheme == "file") {
-                val path = uri.path
-                if (path != null) {
+            when (uri.scheme) {
+                "content" -> context.contentResolver.openInputStream(uri)
+                "file" -> {
+                    val path = uri.path ?: return null
                     val file = File(path)
-                    if (file.exists()) file.inputStream() else null
-                } else null
-            } else {
-                context.contentResolver.openInputStream(uri)
+                    val canonical = file.canonicalPath
+                    val allowedRoots = listOfNotNull(
+                        context.cacheDir,
+                        context.externalCacheDir,
+                        context.filesDir
+                    ).map { it.canonicalPath + File.separator }
+                    if (allowedRoots.any { canonical.startsWith(it) } && file.exists()) {
+                        file.inputStream()
+                    } else {
+                        null
+                    }
+                }
+                else -> null
             }
         } catch (_: Throwable) {
             null
@@ -199,17 +235,13 @@ object ImageUtils {
         }
     }
 
-    /**
-     * Safely scales down a bitmap so its largest dimension is <= maxDimension.
-     * Does NOT call recycle() to prevent Compose canvas drawing crashes.
-     */
     fun scaleDownBitmap(bitmap: Bitmap, maxDimension: Int): Bitmap {
         val width = bitmap.width
         val height = bitmap.height
         if (width <= maxDimension && height <= maxDimension) {
             return bitmap
         }
-        val ratio = Math.min(
+        val ratio = minOf(
             maxDimension.toFloat() / width,
             maxDimension.toFloat() / height
         )
@@ -222,24 +254,18 @@ object ImageUtils {
         }
     }
 
-    /**
-     * Reads image from sourceUri, decodes a smooth downsampled Bitmap, caches a local copy,
-     * and returns the local file Uri and Bitmap.
-     */
     fun cacheImageAndDecode(context: Context, sourceUri: Uri): Pair<Uri, Bitmap?> {
         val bitmap = decodeSampledBitmapFromUri(context, sourceUri, 1280, 1280)
         if (bitmap == null) {
             return Pair(sourceUri, null)
         }
 
-        // Cache the scaled-down bitmap locally for quick display & persistence
         val cacheFile = File(context.cacheDir, "gallery_car_selected_${System.currentTimeMillis()}.jpg")
         try {
             FileOutputStream(cacheFile).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+        } catch (_: Exception) {
         }
 
         val localUri = Uri.fromFile(cacheFile)
@@ -261,10 +287,6 @@ object ImageUtils {
         val toneDescription: String
     )
 
-    /**
-     * Extracts full dominant vehicle color specifications including paint finish,
-     * factory code, hex color code, and tone breakdown.
-     */
     fun extractVehicleColorDetails(bitmap: Bitmap): ExtractedColorInfo {
         return try {
             val width = bitmap.width
@@ -279,7 +301,6 @@ object ImageUtils {
                 )
             }
 
-            // Sample central car body region (25% to 75% width, 35% to 75% height)
             val startX = (width * 0.25).toInt().coerceAtLeast(0)
             val endX = (width * 0.75).toInt().coerceAtMost(width - 1)
             val startY = (height * 0.35).toInt().coerceAtLeast(0)
@@ -422,15 +443,13 @@ object ImageUtils {
         }
     }
 
-    /**
-     * Extracts dominant exterior color from the vehicle body region
-     */
     fun extractDominantVehicleColor(bitmap: Bitmap): String {
         return extractVehicleColorDetails(bitmap).colorName
     }
 
     /**
-     * Checks if the image is clearly not a car (e.g., human portrait/selfie, blank screen, document).
+     * Checks if the image is clearly not a car (e.g., blank screen, flat solid color,
+     * or extreme close-up skin/portrait). Calibrated so real red/orange/beige/white/black cars pass cleanly.
      */
     fun isLikelyNonCarImage(bitmap: Bitmap): Boolean {
         return try {
@@ -459,14 +478,16 @@ object ImageUtils {
                     rValues.add(r)
                     totalSamples++
 
-                    // Human skin tone heuristic: R > G > B, with typical skin chromaticity
-                    if (r > 95 && g > 40 && b > 20 && (r - g) > 15 && r > b) {
+                    // Narrower human skin tone window so red/orange car paint isn't misclassified
+                    if (r in 110..245 && g in 55..205 && b in 35..175 &&
+                        (r - g) in 16..75 && (g - b) in 8..65 && abs(r - b) > 25
+                    ) {
                         skinToneSamples++
                     }
 
-                    if (r > 245 && g > 245 && b > 245) {
+                    if (r > 248 && g > 248 && b > 248) {
                         nearWhiteSamples++
-                    } else if (r < 15 && g < 15 && b < 15) {
+                    } else if (r < 12 && g < 12 && b < 12) {
                         nearBlackSamples++
                     }
                 }
@@ -474,20 +495,17 @@ object ImageUtils {
 
             if (totalSamples == 0) return false
 
-            // 1. Dominant human portrait / selfie: skin tone > 48% of sampled area
-            if (skinToneSamples.toFloat() / totalSamples > 0.48f) {
+            if (skinToneSamples.toFloat() / totalSamples > 0.58f) {
                 return true
             }
 
-            // 2. Uniform blank image (92%+ pure white or 95%+ pure black)
-            if (nearWhiteSamples.toFloat() / totalSamples > 0.92f || nearBlackSamples.toFloat() / totalSamples > 0.95f) {
+            if (nearWhiteSamples.toFloat() / totalSamples > 0.94f || nearBlackSamples.toFloat() / totalSamples > 0.96f) {
                 return true
             }
 
-            // 3. Flat solid background (variance of color channel < 36, std dev < 6)
             val meanR = totalR.toDouble() / totalSamples
             val varianceR = rValues.map { (it - meanR) * (it - meanR) }.average()
-            if (varianceR < 36.0) {
+            if (varianceR < 24.0) {
                 return true
             }
 

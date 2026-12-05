@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "AutoLens AI"
+rootProject.name = "Car 360"
 
 include(":app")

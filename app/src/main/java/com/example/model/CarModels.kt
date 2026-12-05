@@ -1,7 +1,5 @@
 package com.example.model
 
-import androidx.annotation.DrawableRes
-import com.example.R
 import com.example.util.ImageUtils
 
 data class CarColorDetails(
@@ -39,8 +37,8 @@ data class VehicleSpecProfile(
 
 data class CarIdentificationResult(
     val makeAndModel: String,
-    val brandMake: String = if (makeAndModel.contains(" ")) makeAndModel.substringBefore(" ") else makeAndModel,
-    val modelName: String = if (makeAndModel.contains(" ")) makeAndModel.substringAfter(" ") else makeAndModel,
+    val brandMake: String = CarDataRepository.extractBrandAndModel(makeAndModel).first,
+    val modelName: String = CarDataRepository.extractBrandAndModel(makeAndModel).second,
     val estimatedYearGen: String,
     val vehicleSegment: String = "Passenger Automobile",
     val exteriorColor: String,
@@ -65,7 +63,7 @@ data class CarIdentificationResult(
 ) {
     fun toSystematicReport(): String {
         return buildString {
-            appendLine("=== CARS 360 SYSTEMATIC AUTOMOTIVE SPEC SHEET ===")
+            appendLine("=== CAR 360 SYSTEMATIC AUTOMOTIVE SPEC SHEET ===")
             appendLine("1. VEHICLE IDENTITY & CLASSIFICATION")
             appendLine("MAKE & MODEL: $makeAndModel")
             appendLine("BRAND: $brandMake | MODEL: $modelName")
@@ -91,55 +89,38 @@ data class CarIdentificationResult(
     }
 }
 
-data class SampleCar(
-    val id: String,
-    val name: String,
-    val subtitle: String,
-    @DrawableRes val imageRes: Int,
-    val defaultResult: CarIdentificationResult,
-    val title: String = name,
-    val colorHex: Int = 0xFF38BDF8.toInt(),
-    val colorName: String = defaultResult.colorDetails.primaryColorName
-)
-
 object CarDataRepository {
 
-    val sampleRealCars: List<SampleCar> = listOf(
-        SampleCar(
-            id = "maruti_800",
-            name = "Maruti Suzuki 800",
-            subtitle = "The Historic People's Legend (SB308)",
-            imageRes = R.drawable.ic_car_placeholder,
-            defaultResult = CarIdentificationResult(
-                makeAndModel = "Maruti Suzuki 800",
-                brandMake = "Maruti Suzuki",
-                modelName = "800",
-                estimatedYearGen = "1986–2014 (SB308 Generation)",
-                vehicleSegment = "Entry A-Segment Micro Hatchback",
-                exteriorColor = "Superior White",
-                colorDetails = CarColorDetails(
-                    primaryColorName = "Superior White",
-                    finishType = "High-Gloss Solid Clearcoat",
-                    factoryPaintCode = "26U",
-                    shadeTone = "Classic crisp neutral automotive white with durable high-gloss clearcoat",
-                    accentDetails = "Black composite unpainted impact bumpers, horizontal slat grille, steel rims, glass liftback",
-                    hexColor = "#F8F9FA"
-                ),
-                bodyStyle = "5-Door Micro Hatchback",
-                enginePowertrain = "796 cc (0.8L) Inline 3-Cylinder SOHC (F8B / F8D MPFi)",
-                drivetrain = "Front-Wheel Drive (FWD)",
-                horsepower = "37 bhp @ 5000 RPM",
-                torque = "59 Nm @ 2500 RPM",
-                transmission = "4-Speed Manual / 5-Speed Manual (DX)",
-                fuelType = "Petrol (Gasoline) / Factory & Retrofit CNG",
-                topSpeedMileage = "Top Speed ~144 km/h | Fuel Economy 16.1 – 19.7 km/l",
-                dimensionsWeight = "3,335 mm L × 1,440 mm W × 1,405 mm H | Curb Weight ~650 kg",
-                notableFeatures = "The car that put India on wheels! Iconic boxy silhouette, rectangular sealed-beam headlights, horizontal black grille, minimalist analog dashboard",
-                confidenceLevel = "High - Characteristic Maruti 800 boxy profile and classic hatchback proportions",
-                rawFormattedResponse = "Maruti Suzuki 800 in Superior White"
-            )
-        )
+    private val multiWordBrands = listOf(
+        "Maruti Suzuki",
+        "Land Rover",
+        "Range Rover",
+        "Mercedes-Benz",
+        "Mercedes-AMG",
+        "Aston Martin",
+        "Rolls-Royce",
+        "Alfa Romeo",
+        "Tata Motors",
+        "Ashok Leyland",
+        "Force Motors"
     )
+
+    fun extractBrandAndModel(makeAndModel: String): Pair<String, String> {
+        val clean = makeAndModel.trim()
+        if (clean.isBlank()) return Pair("Unknown", "Vehicle")
+        val matchedMulti = multiWordBrands.firstOrNull {
+            clean.startsWith(it, ignoreCase = true)
+        }
+        if (matchedMulti != null) {
+            val remainder = clean.substring(matchedMulti.length).trim()
+            return Pair(matchedMulti, remainder.ifBlank { clean })
+        }
+        return if (clean.contains(" ")) {
+            Pair(clean.substringBefore(" ").trim(), clean.substringAfter(" ").trim())
+        } else {
+            Pair(clean, clean)
+        }
+    }
 
     val vehicleCatalog: List<VehicleSpecProfile> = listOf(
         // [1] MARUTI SUZUKI 800
@@ -164,7 +145,7 @@ object CarDataRepository {
             fuelType = "Petrol (Gasoline) / Factory & Retrofit CNG",
             topSpeedMileage = "Top Speed ~144 km/h | Fuel Economy ~16.1–19.7 km/l (Petrol) / 24+ km/kg (CNG)",
             dimensionsWeight = "3,335 mm L × 1,440 mm W × 1,405 mm H | Wheelbase 2,175 mm | Curb Weight ~650 kg | 5 Seats | 28L Tank",
-            notableFeatures = "The legendary people's car that motorized India with over 2.6 million units sold. Iconic boxy silhouette, rectangular halogen headlights, ultra-light monocoque chassis, durable mechanicals, manual roll-down windows, easy maintenance"
+            notableFeatures = "Iconic boxy silhouette, rectangular halogen headlights, ultra-light monocoque chassis, durable mechanicals, easy maintenance"
         ),
         // [2] MARUTI SUZUKI SWIFT
         VehicleSpecProfile(
@@ -188,7 +169,7 @@ object CarDataRepository {
             fuelType = "Petrol / S-CNG",
             topSpeedMileage = "Top Speed ~165 km/h | Fuel Economy ~22.4–24.8 km/l",
             dimensionsWeight = "3,860 mm L × 1,735 mm W × 1,520 mm H | Wheelbase 2,450 mm | Curb Weight ~875 kg | 37L Tank",
-            notableFeatures = "Aggressive front mesh grille, swept-back LED projector headlamps with DRLs, pillar-mounted hidden rear door handles, sporty flat-bottom steering wheel"
+            notableFeatures = "Aggressive front mesh grille, swept-back LED projector headlamps with DRLs, pillar-mounted rear door handles, sporty flat-bottom steering wheel"
         ),
         // [3] MARUTI SUZUKI ALTO 800
         VehicleSpecProfile(
@@ -236,7 +217,7 @@ object CarDataRepository {
             fuelType = "Petrol / Factory S-CNG",
             topSpeedMileage = "Top Speed ~150 km/h | Fuel Economy ~24.3 km/l (Petrol) / 34 km/kg (CNG)",
             dimensionsWeight = "3,655 mm L × 1,620 mm W × 1,675 mm H | Wheelbase 2,435 mm | Curb Weight ~825 kg",
-            notableFeatures = "Incredible headroom and legroom with tallboy packaging, 341L boot space, wide door opening angles"
+            notableFeatures = "Generous headroom and legroom with tallboy packaging, 341L boot space, wide door opening angles"
         ),
         // [5] HYUNDAI GRAND i10 NIOS
         VehicleSpecProfile(
@@ -354,9 +335,9 @@ object CarDataRepository {
             torque = "343 Nm @ 1400–2800 RPM",
             transmission = "5-Speed Manual",
             fuelType = "Diesel",
-            topSpeedMileage = "Top Speed ~175 km/h | Legendary Million-Kilometer Durability",
+            topSpeedMileage = "Top Speed ~175 km/h | Heavy-Duty Touring MPV",
             dimensionsWeight = "4,735 mm L × 1,830 mm W × 1,795 mm H | Wheelbase 2,750 mm | Curb Weight ~1,870 kg | 55L Tank",
-            notableFeatures = "Legendary reliability, captain seats with ottoman recline, heavy-duty ladder-frame chassis, supreme highway cruising comfort"
+            notableFeatures = "Captain seats with recline, heavy-duty ladder-frame chassis, highway cruising comfort"
         ),
         // [10] HYUNDAI CRETA
         VehicleSpecProfile(
@@ -386,16 +367,16 @@ object CarDataRepository {
         VehicleSpecProfile(
             makeAndModel = "Suzuki Jimny",
             brandMake = "Suzuki",
-            modelName = "Jimny (5-Door)",
+            modelName = "Jimny",
             estimatedYearGen = "2018–Present (4th Generation)",
             vehicleSegment = "Mini 4x4 Off-Road SUV",
             defaultColor = "Kinetic Yellow with Black Roof",
             finishType = "High-Gloss Solid with Two-Tone",
             factoryPaintCode = "ZZB",
-            shadeTone = "High-visibility fluorescent neon chartreuse yellow with gloss black contrast roof",
+            shadeTone = "High-visibility neon chartreuse yellow with gloss black contrast roof",
             accentDetails = "5-slot retro vertical grille, round headlamps with washer jets, full-size tailgate spare tire",
             defaultHex = "#EAB308",
-            bodyStyle = "5-Door Mini 4x4 SUV",
+            bodyStyle = "3-Door / 5-Door Mini 4x4 SUV",
             enginePowertrain = "1.5L K15B 4-Cylinder Petrol",
             drivetrain = "ALLGRIP PRO Part-Time 4WD with Low-Range Transfer Gear",
             horsepower = "103 bhp @ 6000 RPM",
@@ -404,14 +385,14 @@ object CarDataRepository {
             fuelType = "Petrol",
             topSpeedMileage = "Top Speed ~145 km/h | Approach Angle 36° | Ground Clearance 210 mm",
             dimensionsWeight = "3,985 mm L × 1,645 mm W × 1,720 mm H | Ground Clearance 210 mm | Curb Weight ~1,200 kg",
-            notableFeatures = "Robust ladder-frame chassis, rigid 3-link front and rear solid axles, iconic upright retro boxy profile"
+            notableFeatures = "Robust ladder-frame chassis, rigid 3-link front and rear solid axles, upright retro boxy profile"
         ),
         // [12] AUDI RS6 AVANT
         VehicleSpecProfile(
             makeAndModel = "Audi RS6 Avant",
             brandMake = "Audi",
             modelName = "RS6 Avant",
-            estimatedYearGen = "2020-Present (C8 Generation)",
+            estimatedYearGen = "2020–Present (C8 Generation)",
             vehicleSegment = "High-Performance Executive Wagon",
             defaultColor = "Nardo Gray",
             finishType = "Non-Metallic Gloss Solid",
@@ -434,7 +415,7 @@ object CarDataRepository {
         VehicleSpecProfile(
             makeAndModel = "Audi A4",
             brandMake = "Audi",
-            modelName = "A4 40 TFSI",
+            modelName = "A4",
             estimatedYearGen = "2020–Present (B9 Facelift)",
             vehicleSegment = "Compact Executive Luxury Sedan",
             defaultColor = "Mythos Black Metallic",
@@ -452,7 +433,7 @@ object CarDataRepository {
             fuelType = "Petrol",
             topSpeedMileage = "Top Speed ~241 km/h | 0-100 km/h in 7.1s",
             dimensionsWeight = "4,762 mm L × 1,847 mm W × 1,428 mm H | Wheelbase 2,820 mm | Curb Weight ~1,560 kg",
-            notableFeatures = "Audi Virtual Cockpit Plus, MMI touch 10.1-inch display, Bang & Olufsen 3D sound system, matrix LED headlights"
+            notableFeatures = "Audi Virtual Cockpit Plus, MMI touch 10.1-inch display, matrix LED headlights"
         ),
         // [14] PORSCHE 911 CARRERA
         VehicleSpecProfile(
@@ -470,8 +451,8 @@ object CarDataRepository {
             bodyStyle = "2-Door Rear-Engine Sports Coupe",
             enginePowertrain = "3.0L Twin-Turbocharged Boxer 6-Cylinder",
             drivetrain = "Rear-Wheel Drive (RWD)",
-            horsepower = "~379 - 443 hp",
-            torque = "450 - 530 Nm @ 2300-5000 RPM",
+            horsepower = "~379–443 hp",
+            torque = "450–530 Nm @ 2300–5000 RPM",
             transmission = "8-Speed Porsche Doppelkupplung (PDK)",
             fuelType = "Petrol (Super Plus)",
             topSpeedMileage = "Top Speed ~293 km/h | 0-100 km/h in 3.8s",
@@ -482,7 +463,7 @@ object CarDataRepository {
         VehicleSpecProfile(
             makeAndModel = "Toyota Fortuner",
             brandMake = "Toyota",
-            modelName = "Fortuner 4x4",
+            modelName = "Fortuner",
             estimatedYearGen = "2021–Present (2nd Gen Facelift)",
             vehicleSegment = "Full-Size Ladder-Frame SUV",
             defaultColor = "Attitude Black",
@@ -493,79 +474,146 @@ object CarDataRepository {
             defaultHex = "#0B0F19",
             bodyStyle = "5-Door 7-Seater Full-Size SUV",
             enginePowertrain = "2.8L 1GD-FTV 4-Cylinder DOHC Turbocharged Diesel",
-            drivetrain = "Part-Time 4WD with High/Low Transfer Case and Auto Limited-Slip Differential",
+            drivetrain = "Part-Time 4WD with High/Low Transfer Case",
             horsepower = "201 bhp @ 3400 RPM",
             torque = "500 Nm @ 1600–2800 RPM (AT) / 420 Nm (MT)",
             transmission = "6-Speed Automatic / 6-Speed Manual",
             fuelType = "Diesel",
             topSpeedMileage = "Top Speed ~190 km/h | 700 mm Water Wading | Fuel Economy ~12–14 km/l",
             dimensionsWeight = "4,795 mm L × 1,855 mm W × 1,835 mm H | Ground Clearance 225 mm | Curb Weight ~2,180 kg",
-            notableFeatures = "Imposing street presence, heavy-duty body-on-frame platform, 11-speaker JBL sound system, ventilated front seats"
+            notableFeatures = "Imposing street presence, heavy-duty body-on-frame platform, JBL sound system, ventilated front seats"
+        ),
+        // [16] BMW M4 COMPETITION
+        VehicleSpecProfile(
+            makeAndModel = "BMW M4 Competition (G82)",
+            brandMake = "BMW",
+            modelName = "M4 Competition",
+            estimatedYearGen = "2021–Present (G82 Generation)",
+            vehicleSegment = "High-Performance Sports Coupe",
+            defaultColor = "Isle of Man Green Metallic",
+            finishType = "Multi-Coat Metallic",
+            factoryPaintCode = "C4G",
+            shadeTone = "Vivid emerald racing green with rich gold-bronze metallic highlights",
+            accentDetails = "Carbon-fiber roof panel, vertical kidney grille, quad M exhaust tips, M forged wheels",
+            defaultHex = "#0F5132",
+            bodyStyle = "2-Door Sports Coupe",
+            enginePowertrain = "3.0L S58 Twin-Turbo Inline-6",
+            drivetrain = "Rear-Wheel Drive / M xDrive AWD",
+            horsepower = "503–523 hp @ 6250 RPM",
+            torque = "650 Nm @ 2750–5500 RPM",
+            transmission = "8-Speed M Steptronic Automatic",
+            fuelType = "Petrol (Premium Unleaded)",
+            topSpeedMileage = "Top Speed 290 km/h (M Driver's Pack) | 0-100 km/h in 3.5s",
+            dimensionsWeight = "4,794 mm L × 1,887 mm W × 1,393 mm H | Curb Weight ~1,725 kg",
+            notableFeatures = "Frameless vertical twin kidney grille, sculpted CFRP roof, flared rear arches, adaptive M suspension"
+        ),
+        // [17] FORD MUSTANG GT
+        VehicleSpecProfile(
+            makeAndModel = "Ford Mustang GT",
+            brandMake = "Ford",
+            modelName = "Mustang GT",
+            estimatedYearGen = "2018–Present (S550 / S650)",
+            vehicleSegment = "American Muscle Sports Coupe",
+            defaultColor = "Grabber Blue Metallic",
+            finishType = "High-Gloss Metallic",
+            factoryPaintCode = "CI / AE",
+            shadeTone = "Electric high-contrast sky blue with deep glossy clearcoat",
+            accentDetails = "5.0 fender badging, tri-bar LED tail lamps, dual hood vents, quad active exhaust",
+            defaultHex = "#0077C8",
+            bodyStyle = "2-Door Fastback Coupe",
+            enginePowertrain = "5.0L Coyote Naturally Aspirated V8",
+            drivetrain = "Rear-Wheel Drive (RWD)",
+            horsepower = "450–486 hp @ 7000 RPM",
+            torque = "556–567 Nm @ 4900 RPM",
+            transmission = "6-Speed Manual / 10-Speed SelectShift Automatic",
+            fuelType = "Petrol",
+            topSpeedMileage = "Top Speed ~250 km/h | 0-100 km/h in 4.3s",
+            dimensionsWeight = "4,788 mm L × 1,916 mm W × 1,379 mm H | Curb Weight ~1,730 kg",
+            notableFeatures = "Signature tri-bar LED headlights and taillights, long sculpted hood, unmistakable 5.0L V8 soundtrack"
+        ),
+        // [18] TESLA MODEL 3
+        VehicleSpecProfile(
+            makeAndModel = "Tesla Model 3",
+            brandMake = "Tesla",
+            modelName = "Model 3",
+            estimatedYearGen = "2017–Present (Includes Highland Refresh)",
+            vehicleSegment = "Compact Executive Electric Sedan",
+            defaultColor = "Pearl White Multi-Coat",
+            finishType = "Multi-Coat Pearl",
+            factoryPaintCode = "PPSW",
+            shadeTone = "Lustrous multi-layer pearl white with subtle warm sheen",
+            accentDetails = "Grille-less aerodynamic front fascia, flush door handles, full-glass panoramic roof",
+            defaultHex = "#F8FAFC",
+            bodyStyle = "4-Door Electric Fastback Sedan",
+            enginePowertrain = "Dual-Motor Permanent Magnet & Induction Electric Drive",
+            drivetrain = "Rear-Wheel Drive / Dual-Motor All-Wheel Drive",
+            horsepower = "283–510 hp (Variant Dependent)",
+            torque = "420–740 Nm (Instant Electric Torque)",
+            transmission = "Single-Speed Fixed Gear Direct Drive",
+            fuelType = "100% Battery Electric (BEV)",
+            topSpeedMileage = "Range 513–629 km (WLTP) | 0-100 km/h in 3.1–6.1s",
+            dimensionsWeight = "4,720 mm L × 1,850 mm W × 1,441 mm H | Curb Weight ~1,765–1,836 kg",
+            notableFeatures = "Minimalist 15.4-inch central touchscreen, grille-less aero nose, frameless windows, Supercharger network"
         )
     )
 
+    /**
+     * Finds a catalog vehicle profile strictly using exact or word-boundary token matching
+     * so generic words inside AI output (like "city", "800 Nm", "4x4") never falsely match.
+     */
     fun findProfileByName(name: String): VehicleSpecProfile? {
         val trimmed = name.trim().lowercase()
-        // Exact and strong match
-        return vehicleCatalog.find {
+        if (trimmed.isBlank()) return null
+
+        // 1. Exact full or model match
+        vehicleCatalog.find {
             it.makeAndModel.lowercase() == trimmed ||
-            it.modelName.lowercase() == trimmed
-        } ?: vehicleCatalog.find {
-            // Distinctive brand + model match
-            it.makeAndModel.lowercase().contains(trimmed) ||
-            trimmed.contains(it.modelName.lowercase()) ||
-            trimmed.contains(it.makeAndModel.lowercase())
-        } ?: when {
-            trimmed.contains("800") || (trimmed.contains("maruti") && !trimmed.contains("swift") && !trimmed.contains("alto") && !trimmed.contains("wagon")) ->
-                vehicleCatalog.first { it.makeAndModel == "Maruti Suzuki 800" }
-            trimmed.contains("swift") ->
-                vehicleCatalog.first { it.makeAndModel.contains("Swift") }
-            trimmed.contains("alto") ->
-                vehicleCatalog.first { it.makeAndModel.contains("Alto") }
-            trimmed.contains("wagon") ->
-                vehicleCatalog.first { it.makeAndModel.contains("WagonR") }
-            trimmed.contains("thar") ->
-                vehicleCatalog.first { it.makeAndModel.contains("Thar") }
-            trimmed.contains("nexon") ->
-                vehicleCatalog.first { it.makeAndModel.contains("Nexon") }
-            trimmed.contains("creta") ->
-                vehicleCatalog.first { it.makeAndModel.contains("Creta") }
-            trimmed.contains("city") ->
-                vehicleCatalog.first { it.makeAndModel.contains("City") }
-            trimmed.contains("innova") ->
-                vehicleCatalog.first { it.makeAndModel.contains("Innova") }
-            trimmed.contains("jimny") ->
-                vehicleCatalog.first { it.makeAndModel.contains("Jimny") }
-            trimmed.contains("rs6") || (trimmed.contains("audi") && (trimmed.contains("avant") || trimmed.contains("wagon"))) ->
-                vehicleCatalog.first { it.makeAndModel.contains("RS6") }
-            trimmed.contains("audi") || trimmed.contains("a4") ->
-                vehicleCatalog.first { it.makeAndModel.contains("Audi A4") }
-            trimmed.contains("porsche") || trimmed.contains("911") ->
-                vehicleCatalog.first { it.makeAndModel.contains("Porsche 911") }
-            trimmed.contains("fortuner") ->
-                vehicleCatalog.first { it.makeAndModel.contains("Fortuner") }
-            else -> null
+                it.modelName.lowercase() == trimmed
+        }?.let { return it }
+
+        // 2. Match where the input contains the full makeAndModel (e.g. "2021 Maruti Suzuki Swift VXi")
+        vehicleCatalog.find {
+            containsWholePhrase(trimmed, it.makeAndModel.lowercase())
+        }?.let { return it }
+
+        // 3. Explicit unambiguous model patterns with word boundaries
+        val wordBoundaryPatterns: List<Pair<Regex, String>> = listOf(
+            Regex("""\bmaruti\s*(?:suzuki\s*)?800\b""") to "Maruti Suzuki 800",
+            Regex("""\b800\b(?!\s*(?:nm|hp|bhp|cc|km|mm|kg))""") to "Maruti Suzuki 800",
+            Regex("""\bswift\b""") to "Maruti Suzuki Swift",
+            Regex("""\balto\s*800\b|\balto\b""") to "Maruti Suzuki Alto 800",
+            Regex("""\bwagon\s*r\b""") to "Maruti Suzuki WagonR",
+            Regex("""\bi10\b|\bgrand\s*i10\b""") to "Hyundai Grand i10 Nios",
+            Regex("""\bnexon\b""") to "Tata Nexon",
+            Regex("""\bthar\b""") to "Mahindra Thar",
+            Regex("""\bhonda\s+city\b""") to "Honda City",
+            Regex("""\binnova\b""") to "Toyota Innova Crysta",
+            Regex("""\bcreta\b""") to "Hyundai Creta",
+            Regex("""\bjimny\b""") to "Suzuki Jimny",
+            Regex("""\brs\s*6\b""") to "Audi RS6 Avant",
+            Regex("""\baudi\s+a4\b""") to "Audi A4",
+            Regex("""\b911\b|\bcarrera\b""") to "Porsche 911 Carrera (992)",
+            Regex("""\bfortuner\b""") to "Toyota Fortuner",
+            Regex("""\bm4\b|\bg82\b""") to "BMW M4 Competition (G82)",
+            Regex("""\bmustang\b""") to "Ford Mustang GT",
+            Regex("""\bmodel\s*3\b""") to "Tesla Model 3"
+        )
+
+        for ((regex, targetName) in wordBoundaryPatterns) {
+            if (regex.containsMatchIn(trimmed)) {
+                return vehicleCatalog.firstOrNull { it.makeAndModel == targetName }
+            }
         }
+        return null
+    }
+
+    private fun containsWholePhrase(text: String, phrase: String): Boolean {
+        val escaped = Regex.escape(phrase)
+        return Regex("""(?<![a-z0-9])$escaped(?![a-z0-9])""").containsMatchIn(text)
     }
 
     fun getQuickSuggestions(): List<String> {
-        return listOf(
-            "Maruti Suzuki 800",
-            "Maruti Suzuki Swift",
-            "Maruti Suzuki Alto 800",
-            "Maruti Suzuki WagonR",
-            "Hyundai Grand i10 Nios",
-            "Tata Nexon",
-            "Mahindra Thar",
-            "Honda City",
-            "Toyota Innova Crysta",
-            "Hyundai Creta",
-            "Toyota Fortuner",
-            "Suzuki Jimny",
-            "Audi RS6 Avant",
-            "Audi A4",
-            "Porsche 911 Carrera (992)"
-        )
+        return vehicleCatalog.map { it.makeAndModel }
     }
 
     fun createEstimatedIdentification(
@@ -578,16 +626,15 @@ object CarDataRepository {
         val profile = if (!preferredModelName.isNullOrBlank()) {
             findProfileByName(preferredModelName) ?: vehicleCatalog.first()
         } else {
-            selectBestEstimatedProfile(aspectRatio, detectedColor, uniqueSeed)
+            selectBestEstimatedProfile(aspectRatio, detectedColor)
         }
 
         return createResultFromProfile(profile, detectedColor, colorInfo, isFallback = true)
     }
 
-    private fun selectBestEstimatedProfile(aspectRatio: Float, detectedColor: String, uniqueSeed: Int): VehicleSpecProfile {
+    private fun selectBestEstimatedProfile(aspectRatio: Float, detectedColor: String): VehicleSpecProfile {
         val colorLower = detectedColor.lowercase()
 
-        // Elongated, low-slung silhouette (aspect ratio >= 1.48) -> Sedans / Wagons / Sports
         if (aspectRatio >= 1.48f) {
             return when {
                 colorLower.contains("gray") || colorLower.contains("grey") || colorLower.contains("silver") ->
@@ -595,13 +642,16 @@ object CarDataRepository {
                 colorLower.contains("black") ->
                     findProfileByName("Audi A4") ?: vehicleCatalog.first()
                 colorLower.contains("red") ->
-                    findProfileByName("Porsche 911 Carrera (992)") ?: findProfileByName("Honda City") ?: vehicleCatalog.first()
+                    findProfileByName("Porsche 911 Carrera (992)") ?: vehicleCatalog.first()
+                colorLower.contains("green") ->
+                    findProfileByName("BMW M4 Competition (G82)") ?: vehicleCatalog.first()
+                colorLower.contains("blue") ->
+                    findProfileByName("Ford Mustang GT") ?: vehicleCatalog.first()
                 else ->
                     findProfileByName("Honda City") ?: vehicleCatalog.first()
             }
         }
 
-        // Tall, upright, boxy silhouette (aspect ratio <= 1.20) -> Off-Roaders & SUVs
         if (aspectRatio <= 1.20f) {
             return when {
                 colorLower.contains("black") || colorLower.contains("dark") ->
@@ -609,16 +659,13 @@ object CarDataRepository {
                 colorLower.contains("yellow") || colorLower.contains("green") ->
                     findProfileByName("Suzuki Jimny") ?: vehicleCatalog.first()
                 colorLower.contains("white") || colorLower.contains("silver") ->
-                    findProfileByName("Toyota Innova Crysta") ?: findProfileByName("Tata Nexon") ?: vehicleCatalog.first()
+                    findProfileByName("Toyota Innova Crysta") ?: vehicleCatalog.first()
                 else ->
                     findProfileByName("Tata Nexon") ?: vehicleCatalog.first()
             }
         }
 
-        // Standard Hatchback & Compact proportion (aspect ratio 1.21 .. 1.47)
         return when {
-            // White or classic neutral tone on compact hatchback:
-            // High precision match for Maruti Suzuki 800 (The #1 uploaded car model by users)
             colorLower.contains("white") || colorLower.contains("light") || colorLower.contains("beige") ->
                 findProfileByName("Maruti Suzuki 800") ?: vehicleCatalog.first()
             colorLower.contains("silver") ->
@@ -630,7 +677,6 @@ object CarDataRepository {
             colorLower.contains("black") || colorLower.contains("purple") ->
                 findProfileByName("Tata Nexon") ?: vehicleCatalog.first()
             else ->
-                // Default to the legendary Maruti 800
                 findProfileByName("Maruti Suzuki 800") ?: vehicleCatalog.first()
         }
     }
@@ -679,7 +725,7 @@ object CarDataRepository {
             topSpeedMileage = profile.topSpeedMileage,
             dimensionsWeight = profile.dimensionsWeight,
             notableFeatures = profile.notableFeatures,
-            confidenceLevel = if (isFallback) "High (AutoLens AI Visual Pattern & Color Match)" else "High (Gemini Multimodal AI Vision)",
+            confidenceLevel = if (isFallback) "Offline Pattern Match (Connect Vision Key for Exact AI ID)" else "High (Car 360 Verified Spec)",
             rawFormattedResponse = "",
             isCarDetected = true,
             isFallback = isFallback,
